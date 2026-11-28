@@ -22,9 +22,9 @@ struct config gcfg;
 struct gso_worker_stats g_gso_stats;
 
 /* Stub for dynamic pool query in unit test */
-void dynamic_get_stats(const struct dynamic_pool *pool, uint32_t *mapped, uint32_t *dormant, uint32_t *free_addrs)
+void dynamic_get_stats(uint32_t *mapped, uint32_t *dormant, uint32_t *free_addrs)
 {
-	if (pool) {
+	if (gcfg.dynamic_pool) {
 		if (mapped) *mapped = 42;
 		if (dormant) *dormant = 7;
 		if (free_addrs) *free_addrs = 100;

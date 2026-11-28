@@ -323,7 +323,7 @@ int create_cache(void)
  * a mapping bumps g_map_gen, instantly invalidating all thread tables. */
 atomic_uint g_map_gen = 1;
 #define FC_BITS 8
-struct fc_ent { struct in_addr a4; struct in6_addr a6; time_t ts; unsigned gen; };
+struct fc_ent { struct in_addr a4; struct in6_addr a6; time_t ts; unsigned gen; uint32_t flags; };
 static __thread struct fc_ent fc_tab4[1u << FC_BITS], fc_tab6[1u << FC_BITS];
 
 void addrmap_invalidate_front(void)
@@ -720,6 +720,7 @@ int map_ip4_to_ip6(struct in6_addr *addr6, const struct in_addr *addr4)
 	uint32_t hash = 0;
 	int ret;
 	int cache_pair = 1;
+	int is_rfc6052 = 0;
 	struct list_head *entry;
 	struct cache_entry *c;
 	struct map4 *map4;
@@ -746,8 +747,9 @@ int map_ip4_to_ip6(struct in6_addr *addr6, const struct in_addr *addr4)
 				*addr6 = c->addr6;
 				if (c->last_use != now)	/* avoid dirtying the line on every hit */
 					c->last_use = now;
+				uint32_t cflags = c->flags;
 				pthread_mutex_unlock(&gcfg.cache_mutex);
-				fe->a4 = *addr4; fe->a6 = *addr6; fe->ts = t_now; fe->gen = gen;
+				fe->a4 = *addr4; fe->a6 = *addr6; fe->ts = t_now; fe->gen = gen; fe->flags = cflags;
 				return 0;
 			}
 		}
@@ -794,7 +796,8 @@ int map_ip4_to_ip6(struct in6_addr *addr6, const struct in_addr *addr4)
 				return ERROR_DROP;
 			}
 			if (find_map6(addr6) != &s->map6) {
-				slog(LOG_DEBUG, "%s:%d Dropping packet due to hairpin condition", __FUNCTION__, __LINE__);
+				if (gcfg.debug_log && (gcfg.log_opts & LOG_OPT_DROP))
+					slog(LOG_DEBUG, "%s:%d Dropping packet due to hairpin condition\n", __FUNCTION__, __LINE__);
 				if (!gcfg.maps_immutable)
 					pthread_mutex_unlock(&gcfg.map_mutex);
 				return ERROR_DROP;
@@ -802,6 +805,7 @@ int map_ip4_to_ip6(struct in6_addr *addr6, const struct in_addr *addr4)
 		}
 		break;
 	case MAP_TYPE_RFC6052:
+		is_rfc6052 = 1;
 		s = container_of(map4, struct map_static, map4);
 		ret = append_to_prefix(addr6, addr4, &s->map6.addr,s->map6.prefix_len);
 		if (ret < 0) {
@@ -811,7 +815,8 @@ int map_ip4_to_ip6(struct in6_addr *addr6, const struct in_addr *addr4)
 		}
 		break;
 	case MAP_TYPE_DYNAMIC_POOL:
-		slog(LOG_DEBUG,"%s:%d Address map is dynamic pool\n",__FUNCTION__,__LINE__);
+		if (gcfg.debug_log && (gcfg.log_opts & LOG_OPT_REJECT))
+			slog(LOG_DEBUG,"%s:%d Address map is dynamic pool\n",__FUNCTION__,__LINE__);
 		if (!gcfg.maps_immutable)
 			pthread_mutex_unlock(&gcfg.map_mutex);
 		return ERROR_REJECT;
@@ -821,7 +826,8 @@ int map_ip4_to_ip6(struct in6_addr *addr6, const struct in_addr *addr4)
 		d->last_use = now;
 		break;
 	default:
-		slog(LOG_DEBUG,"%s:%d Hit default case\n",__FUNCTION__,__LINE__);
+		if (gcfg.debug_log && (gcfg.log_opts & LOG_OPT_DROP))
+			slog(LOG_DEBUG,"%s:%d Hit default case\n",__FUNCTION__,__LINE__);
 		if (!gcfg.maps_immutable)
 			pthread_mutex_unlock(&gcfg.map_mutex);
 		return ERROR_DROP;
@@ -834,14 +840,18 @@ int map_ip4_to_ip6(struct in6_addr *addr6, const struct in_addr *addr4)
 #endif
 		c = cache_insert(addr4, addr6, hash, hash_ip6(addr6));
 
-		/* Alloc Dynamic */
-		if (d) {
-			d->cache_entry = c;
-			if (c)
+		uint32_t cflags = 0;
+		if (c) {
+			if (is_rfc6052)
+				c->flags |= CACHE_F_RFC6052;
+			if (d) {
+				d->cache_entry = c;
 				c->flags |= CACHE_F_REP_AGEOUT;
+			}
+			cflags = c->flags;
 		}
 		pthread_mutex_unlock(&gcfg.cache_mutex);
-		if (c && fe) { fe->a4 = *addr4; fe->a6 = *addr6; fe->ts = t_now; fe->gen = gen; }
+		if (c && fe) { fe->a4 = *addr4; fe->a6 = *addr6; fe->ts = t_now; fe->gen = gen; fe->flags = cflags; }
 	}
 
 	if (!gcfg.maps_immutable)
@@ -899,6 +909,7 @@ int map_ip6_to_ip4(struct in_addr *addr4, const struct in6_addr *addr6, int dyn_
 	uint32_t hash = 0;
 	int ret = 0;
 	int cache_pair = 1;
+	int is_rfc6052 = 0;
 	struct list_head *entry;
 	struct cache_entry *c;
 	struct map6 *map6;
@@ -913,6 +924,8 @@ int map_ip6_to_ip4(struct in_addr *addr4, const struct in6_addr *addr6, int dyn_
 		t_now = atomic_load_explicit(&now, memory_order_relaxed);
 		fe = &fc_tab6[fc_idx6(addr6)];
 		if (fe->gen == gen && fe->ts == t_now && IN6_ARE_ADDR_EQUAL(&fe->a6, addr6)) {
+			if (dyn_alloc && gcfg.dynamic_pool && (fe->flags & CACHE_F_RFC6052))
+				return ERROR_DROP;
 			*addr4 = fe->a4;
 			return 0;
 		}
@@ -922,11 +935,16 @@ int map_ip6_to_ip4(struct in_addr *addr4, const struct in6_addr *addr6, int dyn_
 		list_for_each(entry, &gcfg.hash_table6[hash]) {
 			c = list_entry(entry, struct cache_entry, hash6);
 			if (IN6_ARE_ADDR_EQUAL(addr6, &c->addr6)) {
+				if (dyn_alloc && gcfg.dynamic_pool && (c->flags & CACHE_F_RFC6052)) {
+					pthread_mutex_unlock(&gcfg.cache_mutex);
+					return ERROR_DROP;
+				}
 				*addr4 = c->addr4;
 				if (c->last_use != now)	/* avoid dirtying the line on every hit */
 					c->last_use = now;
+				uint32_t cflags = c->flags;
 				pthread_mutex_unlock(&gcfg.cache_mutex);
-				fe->a4 = *addr4; fe->a6 = *addr6; fe->ts = t_now; fe->gen = gen;
+				fe->a4 = *addr4; fe->a6 = *addr6; fe->ts = t_now; fe->gen = gen; fe->flags = cflags;
 				return 0;
 			}
 		}
@@ -974,7 +992,8 @@ int map_ip6_to_ip4(struct in_addr *addr4, const struct in6_addr *addr6, int dyn_
 				return ERROR_DROP;
 			}
 			if (find_map4(addr4) != &s->map4) {
-				slog(LOG_DEBUG, "%s:%d Dropping packet due to hairpin condition", __FUNCTION__, __LINE__);
+				if (gcfg.debug_log && (gcfg.log_opts & LOG_OPT_DROP))
+					slog(LOG_DEBUG, "%s:%d Dropping packet due to hairpin condition\n", __FUNCTION__, __LINE__);
 				if (!gcfg.maps_immutable)
 					pthread_mutex_unlock(&gcfg.map_mutex);
 				return ERROR_DROP;
@@ -982,6 +1001,12 @@ int map_ip6_to_ip4(struct in_addr *addr4, const struct in6_addr *addr6, int dyn_
 		}
 		break;
 	case MAP_TYPE_RFC6052:
+		if (dyn_alloc && gcfg.dynamic_pool) {
+			if (!gcfg.maps_immutable)
+				pthread_mutex_unlock(&gcfg.map_mutex);
+			return ERROR_DROP;
+		}
+		is_rfc6052 = 1;
 		ret = extract_from_prefix(addr4, addr6, map6->prefix_len);
 		if (ret < 0) {
 			if (!gcfg.maps_immutable)
@@ -995,7 +1020,8 @@ int map_ip6_to_ip4(struct in_addr *addr4, const struct in6_addr *addr6, int dyn_
 		}
 		s = container_of(map6, struct map_static, map6);
 		if (find_map4(addr4) != &s->map4){
-			slog(LOG_DEBUG,"%s:%d Dropping packet due to hairpin condition",__FUNCTION__,__LINE__);
+			if (gcfg.debug_log && (gcfg.log_opts & LOG_OPT_DROP))
+				slog(LOG_DEBUG,"%s:%d Dropping packet due to hairpin condition\n",__FUNCTION__,__LINE__);
 			if (!gcfg.maps_immutable)
 				pthread_mutex_unlock(&gcfg.map_mutex);
 			return ERROR_DROP;
@@ -1012,7 +1038,8 @@ int map_ip6_to_ip4(struct in_addr *addr4, const struct in6_addr *addr6, int dyn_
 		d->last_use = now;
 		break;
 	default:
-		slog(LOG_DEBUG,"%s:%d Dropping packet due to default case",__FUNCTION__,__LINE__);
+		if (gcfg.debug_log && (gcfg.log_opts & LOG_OPT_DROP))
+			slog(LOG_DEBUG,"%s:%d Dropping packet due to default case\n",__FUNCTION__,__LINE__);
 		if (!gcfg.maps_immutable)
 			pthread_mutex_unlock(&gcfg.map_mutex);
 		return ERROR_DROP;
@@ -1025,14 +1052,18 @@ int map_ip6_to_ip4(struct in_addr *addr4, const struct in6_addr *addr6, int dyn_
 #endif
 		c = cache_insert(addr4, addr6, hash_ip4(addr4), hash);
 
-		/* Is Dynamic */
-		if (d) {
-			d->cache_entry = c;
-			if (c)
+		uint32_t cflags = 0;
+		if (c) {
+			if (is_rfc6052)
+				c->flags |= CACHE_F_RFC6052;
+			if (d) {
+				d->cache_entry = c;
 				c->flags |= CACHE_F_REP_AGEOUT;
+			}
+			cflags = c->flags;
 		}
 		pthread_mutex_unlock(&gcfg.cache_mutex);
-		if (c && fe) { fe->a4 = *addr4; fe->a6 = *addr6; fe->ts = t_now; fe->gen = gen; }
+		if (c && fe) { fe->a4 = *addr4; fe->a6 = *addr6; fe->ts = t_now; fe->gen = gen; fe->flags = cflags; }
 	}
 
 	if (!gcfg.maps_immutable)
@@ -1175,6 +1206,22 @@ static int is_file_map4(const struct map4 *m)
 		container_of(m, struct map_static, map4)->origin == MAP_ORIGIN_MAPFILE;
 }
 
+void addrmap_flush_cache_locked(void)
+{
+	struct list_head *entry, *next;
+
+	list_for_each_safe(entry, next, &gcfg.cache_active) {
+		struct cache_entry *c = list_entry(entry, struct cache_entry, list);
+		if (c->flags & CACHE_F_REP_AGEOUT)
+			report_ageout(c);
+		c->flags = 0;
+		list_del(&c->hash4);
+		list_del(&c->hash6);
+		list_add(&c->list, &gcfg.cache_pool);
+	}
+	addrmap_invalidate_front();
+}
+
 int addrmap_reload(void)
 {
 	if (!gcfg.map_file[0]) return ERROR_NONE;
@@ -1273,14 +1320,9 @@ int addrmap_reload(void)
 			insert_map6(&m->map6, NULL);
 		}
 		/* Flush active cache atomically under both map_mutex and cache_mutex */
-		list_for_each_safe(entry, next, &gcfg.cache_active) {
-			struct cache_entry *c = list_entry(entry, struct cache_entry, list);
-			if (c->flags & CACHE_F_REP_AGEOUT) report_ageout(c);
-			list_del(&c->hash4);
-			list_del(&c->hash6);
-			list_add(&c->list, &gcfg.cache_pool);
-		}
-		addrmap_invalidate_front();
+		addrmap_flush_cache_locked();
+		if (gcfg.dynamic_pool)
+			gcfg.dynamic_pool->scan_exhausted = 0;
 		pthread_mutex_unlock(&gcfg.cache_mutex);
 		pthread_mutex_unlock(&gcfg.map_mutex);
 	}

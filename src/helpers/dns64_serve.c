@@ -103,11 +103,29 @@ int synthesize_pref64(const struct in6_addr *prefix, int prefix_len, const uint8
     return 0;
 }
 
-/* Exported for unit tests. */
+/* Cache parsed hosts-file entries by inode/mtime while still re-checking
+ * file type, ownership and permissions on every open (securing against races). */
+#define HOSTS_CACHE_MAX 256
+struct hosts_entry {
+    struct in_addr addr;
+    char host[256];
+};
+static struct {
+    char path[512];
+    dev_t dev;
+    ino_t ino;
+    off_t size;
+    time_t mtime_sec;
+    long mtime_nsec;
+    size_t count;
+    struct hosts_entry entries[HOSTS_CACHE_MAX];
+    int valid;
+} g_hosts_cache;
+
 size_t lookup_hosts_v4(const char *hosts_path, const char *qname,
                        uint8_t v4_list[][4], size_t max_v4)
 {
-    if (!hosts_path) return 0;
+    if (!hosts_path || !qname || max_v4 == 0) return 0;
     /* Refuse symlinks, FIFOs/devices and files not owned by us or root, so an
      * unprivileged user cannot inject or stall DNS answers. */
     int hfd = open(hosts_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -119,11 +137,36 @@ size_t lookup_hosts_v4(const char *hosts_path, const char *qname,
         close(hfd);
         return 0;
     }
+#if defined(__APPLE__)
+    time_t mt_s = hst.st_mtimespec.tv_sec;
+    long mt_ns = hst.st_mtimespec.tv_nsec;
+#else
+    time_t mt_s = hst.st_mtim.tv_sec;
+    long mt_ns = hst.st_mtim.tv_nsec;
+#endif
+    if (g_hosts_cache.valid &&
+        strcmp(g_hosts_cache.path, hosts_path) == 0 &&
+        g_hosts_cache.dev == hst.st_dev &&
+        g_hosts_cache.ino == hst.st_ino &&
+        g_hosts_cache.size == hst.st_size &&
+        g_hosts_cache.mtime_sec == mt_s &&
+        g_hosts_cache.mtime_nsec == mt_ns) {
+        close(hfd);
+        size_t count = 0;
+        for (size_t i = 0; i < g_hosts_cache.count && count < max_v4; i++) {
+            if (strcasecmp(g_hosts_cache.entries[i].host, qname) == 0)
+                memcpy(v4_list[count++], &g_hosts_cache.entries[i].addr.s_addr, 4);
+        }
+        return count;
+    }
     FILE *fp = fdopen(hfd, "r");
     if (!fp) { close(hfd); return 0; }
+    int can_cache = snprintf(g_hosts_cache.path, sizeof(g_hosts_cache.path), "%s", hosts_path) < (int)sizeof(g_hosts_cache.path);
+    g_hosts_cache.valid = 0;
+    g_hosts_cache.count = 0;
     char line[512];
     size_t count = 0;
-    while (fgets(line, sizeof(line), fp) && count < max_v4) {
+    while (fgets(line, sizeof(line), fp)) {
         char *hash = strchr(line, '#');
         if (hash) *hash = '\0';
         char *save = NULL;
@@ -133,14 +176,31 @@ size_t lookup_hosts_v4(const char *hosts_path, const char *qname,
         if (inet_pton(AF_INET, ip_tok, &in4) != 1)
             continue;
         char *host_tok = NULL;
+        int matched = 0;
         while ((host_tok = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
-            if (strcasecmp(host_tok, qname) == 0) {
+            if (can_cache && g_hosts_cache.count < HOSTS_CACHE_MAX && strlen(host_tok) < sizeof(g_hosts_cache.entries[0].host)) {
+                g_hosts_cache.entries[g_hosts_cache.count].addr = in4;
+                snprintf(g_hosts_cache.entries[g_hosts_cache.count].host,
+                         sizeof(g_hosts_cache.entries[0].host), "%s", host_tok);
+                g_hosts_cache.count++;
+            } else if (g_hosts_cache.count >= HOSTS_CACHE_MAX) {
+                can_cache = 0;
+            }
+            if (!matched && count < max_v4 && strcasecmp(host_tok, qname) == 0) {
                 memcpy(v4_list[count++], &in4.s_addr, 4);
-                break;
+                matched = 1;
             }
         }
     }
     fclose(fp);
+    if (can_cache) {
+        g_hosts_cache.dev = hst.st_dev;
+        g_hosts_cache.ino = hst.st_ino;
+        g_hosts_cache.size = hst.st_size;
+        g_hosts_cache.mtime_sec = mt_s;
+        g_hosts_cache.mtime_nsec = mt_ns;
+        g_hosts_cache.valid = 1;
+    }
     return count;
 }
 
@@ -361,13 +421,46 @@ static size_t extract_dns_records(const uint8_t *resp, size_t rlen,
     return found;
 }
 
+/* RFC 6147 §5.1.4: IPv4 ranges that must not be synthesized under 64:ff9b::/96. */
+static int is_wkpf_prefix(const struct in6_addr *p, int plen)
+{
+    static const uint8_t zero[8] = {0};
+    return plen == 96 && p->s6_addr[0] == 0x00 && p->s6_addr[1] == 0x64 &&
+           p->s6_addr[2] == 0xff && p->s6_addr[3] == 0x9b &&
+           memcmp(p->s6_addr + 4, zero, 8) == 0;
+}
+
+static int is_wkpf_excluded_v4(const uint8_t ip[4])
+{
+    uint32_t addr = ((uint32_t)ip[0] << 24) | ((uint32_t)ip[1] << 16) |
+                    ((uint32_t)ip[2] << 8) | (uint32_t)ip[3];
+    if ((addr & 0xff000000u) == 0x00000000u) return 1; /* 0.0.0.0/8 */
+    if ((addr & 0xff000000u) == 0x0a000000u) return 1; /* 10.0.0.0/8 */
+    if ((addr & 0xffc00000u) == 0x64400000u) return 1; /* 100.64.0.0/10 */
+    if ((addr & 0xff000000u) == 0x7f000000u) return 1; /* 127.0.0.0/8 */
+    if ((addr & 0xffff0000u) == 0xa9fe0000u) return 1; /* 169.254.0.0/16 */
+    if ((addr & 0xfff00000u) == 0xac100000u) return 1; /* 172.16.0.0/12 */
+    if ((addr & 0xffffff00u) == 0xc0000000u &&
+        addr != 0xc00000aau && addr != 0xc00000abu) return 1; /* 192.0.0.0/24 except WKA */
+    if ((addr & 0xffffff00u) == 0xc0000200u) return 1; /* 192.0.2.0/24 */
+    if ((addr & 0xffffff00u) == 0xc0586300u) return 1; /* 192.88.99.0/24 */
+    if ((addr & 0xffff0000u) == 0xc0a80000u) return 1; /* 192.168.0.0/16 */
+    if ((addr & 0xfffe0000u) == 0xc6120000u) return 1; /* 198.18.0.0/15 */
+    if ((addr & 0xffffff00u) == 0xc6336400u) return 1; /* 198.51.100.0/24 */
+    if ((addr & 0xffffff00u) == 0xcb007100u) return 1; /* 203.0.113.0/24 */
+    if ((addr & 0xf0000000u) == 0xe0000000u) return 1; /* 224.0.0.0/4 */
+    if ((addr & 0xf0000000u) == 0xf0000000u) return 1; /* 240.0.0.0/4 */
+    return 0;
+}
+
 /*
  * Concurrent DNS64 service.  Every client query that needs the upstream gets a
  * slot with its own connected socket (kernel-chosen source port) and a two
  * second deadline; one poll() loop drives all slots, so a slow authoritative
  * server delays only the names that depend on it.
  */
-#define DNS_MAX_PENDING 64
+#define DNS_MAX_PENDING 256
+#define DNS_MAX_PER_CLIENT 16
 #define DNS_UPSTREAM_TIMEOUT_MS 2000
 
 enum dns_stage { DNS_FWD, DNS_AAAA, DNS_A };
@@ -520,6 +613,17 @@ static void dns_advance(struct dns_ctx *c, struct dns_pending *p, const uint8_t 
         uint8_t v4[16][4];
         uint32_t ttl = 60;
         size_t cnt = rlen >= 12 ? extract_dns_records(resp, (size_t)rlen, 1, v4, 16, &ttl) : 0;
+        if (cnt > 0 && is_wkpf_prefix(&c->prefix, c->plen)) {
+            size_t kept = 0;
+            for (size_t i = 0; i < cnt; i++) {
+                if (!is_wkpf_excluded_v4(v4[i])) {
+                    if (kept != i)
+                        memcpy(v4[kept], v4[i], 4);
+                    kept++;
+                }
+            }
+            cnt = kept;
+        }
         if (cnt > 0) {
             size_t n = build_dns64_reply(p->req, p->qsec_len, &c->prefix, c->plen, 28, v4, cnt, 0, ttl, out, sizeof(out));
             if (n > 0) {
@@ -536,6 +640,52 @@ static void dns_advance(struct dns_ctx *c, struct dns_pending *p, const uint8_t 
     else
         dns_servfail(c, p);
     dns_pending_free(p);
+}
+
+static int same_client_host(const struct sockaddr_storage *a, const struct sockaddr_storage *b)
+{
+    if (a->ss_family != b->ss_family)
+        return 0;
+    if (a->ss_family == AF_INET) {
+        const struct sockaddr_in *sa = (const struct sockaddr_in *)a;
+        const struct sockaddr_in *sb = (const struct sockaddr_in *)b;
+        return sa->sin_addr.s_addr == sb->sin_addr.s_addr;
+    }
+    if (a->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *sa = (const struct sockaddr_in6 *)a;
+        const struct sockaddr_in6 *sb = (const struct sockaddr_in6 *)b;
+        return memcmp(&sa->sin6_addr, &sb->sin6_addr, sizeof(sa->sin6_addr)) == 0;
+    }
+    return 0;
+}
+
+static int dns_reply_valid(const struct dns_pending *p, const uint8_t *resp, size_t rlen)
+{
+    if (rlen < 12)
+        return 0;
+    if (resp[0] != p->req[0] || resp[1] != p->req[1])
+        return 0;
+    if (!(resp[2] & 0x80)) /* QR must be 1 */
+        return 0;
+    uint8_t rcode = (uint8_t)(resp[3] & 0x0f);
+    uint16_t qdcount = (uint16_t)(((uint16_t)resp[4] << 8) | resp[5]);
+    if (rcode == 0 && qdcount != 1)
+        return 0;
+    if (qdcount == 0)
+        return 1;
+    char req_qname[256], resp_qname[256];
+    ssize_t rqend = decode_qname(p->req, p->req_len, 12, req_qname, sizeof(req_qname));
+    ssize_t rsp_qend = decode_qname(resp, rlen, 12, resp_qname, sizeof(resp_qname));
+    if (rqend < 0 || rsp_qend < 0 ||
+        (size_t)rqend + 4 > p->req_len || (size_t)rsp_qend + 4 > rlen)
+        return 0;
+    if (strcasecmp(req_qname, resp_qname) != 0)
+        return 0;
+    uint16_t want_qtype = (p->stage == DNS_A) ? 1 : p->qtype;
+    uint16_t got_qtype = (uint16_t)(((uint16_t)resp[rsp_qend] << 8) | resp[rsp_qend + 1]);
+    uint16_t want_qclass = (uint16_t)(((uint16_t)p->req[rqend + 2] << 8) | p->req[rqend + 3]);
+    uint16_t got_qclass = (uint16_t)(((uint16_t)resp[rsp_qend + 2] << 8) | resp[rsp_qend + 3]);
+    return got_qtype == want_qtype && got_qclass == want_qclass;
 }
 
 /* One client datagram: answer locally when possible, else open a slot. */
@@ -581,12 +731,15 @@ static void dns_intake(struct dns_ctx *c, struct dns_pending *pend, const uint8_
     }
 
     struct dns_pending *p = NULL;
-    for (int i = 0; i < DNS_MAX_PENDING; i++)
+    int client_pending = 0;
+    for (int i = 0; i < DNS_MAX_PENDING; i++) {
         if (!pend[i].used) {
-            p = &pend[i];
-            break;
+            if (!p) p = &pend[i];
+        } else if (same_client_host(&pend[i].client, cli)) {
+            client_pending++;
         }
-    if (!p) {	/* table full: shed load instead of queueing */
+    }
+    if (!p || client_pending >= DNS_MAX_PER_CLIENT) {	/* table/client full: shed load */
         rlen = build_dns64_reply(req, qsec_len, &c->prefix, c->plen, qtype, NULL, 0, 2, 60, resp, sizeof(resp));
         if (rlen > 0)
             (void)sendto(c->fd, resp, rlen, 0, (const struct sockaddr *)cli, cli_len);
@@ -645,8 +798,6 @@ int serve_dns64(const char *listen_spec, const char *prefix_spec, const char *up
         fprintf(stderr, "Error: socket failed: %s\n", strerror(errno));
         return 1;
     }
-    int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     if (bind(fd, res->ai_addr, res->ai_addrlen) < 0) {
         close(fd);
         freeaddrinfo(res);
@@ -704,8 +855,8 @@ int serve_dns64(const char *listen_spec, const char *prefix_spec, const char *up
             ssize_t rlen = recv(p->up_fd, resp, sizeof(resp), MSG_DONTWAIT);
             if (rlen < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
                 continue;
-            /* The reply must echo our transaction ID; anything else is ignored. */
-            if (rlen >= 2 && (resp[0] != p->req[0] || resp[1] != p->req[1]))
+            /* The reply must echo TXID, QR=1, and Question; anything else is ignored. */
+            if (rlen >= 0 && !dns_reply_valid(p, resp, (size_t)rlen))
                 continue;
             dns_advance(&ctx, p, resp, rlen);
         }

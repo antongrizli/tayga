@@ -44,8 +44,12 @@ int main(void)
 	packet(b,0,44,2);dispatch_submit(b,36);take(0,&n0);take(1,&n1);assert(n0==1 && n1==1);
 	packet(b,4321,44,0x2000);dispatch_submit(b,36);take(0,&n0);take(1,&n1);assert(n0==1 && n1==3);
 	packet(b,0,44,2);dispatch_submit(b,36);take(1,&n1);assert(n1==4);
-	/* Expiry becomes a tombstone, never a reassignment. */
+	/* Expiry becomes a tombstone for the expired key, while distinct keys reclaim the slot. */
 	clock_seconds=131;dispatch_expire();dispatch_submit(b,36);take(1,&n1);assert(n1==4);
+	packet(b,4321,45,0x2000);dispatch_submit(b,36);unsigned alt=0;take(0,&alt);take(1,&alt);assert(alt==1);
+	/* Advancing past the tombstone grace period reclaims even for the old ID on fresh traffic. */
+	clock_seconds=162;dispatch_expire();
+	packet(b,4321,44,0x2000);dispatch_submit(b,36);take(1,&n1);assert(n1==5);
 	/* Pending-fragment capacity has explicit drops. */
 	packet(b,0,50,2);for(int i=0;i<10;i++)dispatch_submit(b,36);
 	assert(atomic_load(&dispatch_drops)>=3);

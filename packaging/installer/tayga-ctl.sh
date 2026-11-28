@@ -106,9 +106,18 @@ case "$action" in
             # The pidfile holds the daemon(8) supervisor, which exits on SIGUSR2;
             # ask only its child (the translator) to refresh the status file.
             if [ -f "/var/run/tayga-managed-$profile.pid" ]; then
-                for child in $(pgrep -P "$(cat "/var/run/tayga-managed-$profile.pid")" 2>/dev/null); do
-                    kill -USR2 "$child" 2>/dev/null || :
-                done
+                sup_pid=$(cat "/var/run/tayga-managed-$profile.pid" 2>/dev/null || :)
+                case "$sup_pid" in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        for child in $(pgrep -P "$sup_pid" 2>/dev/null); do
+                            comm=$(ps -o comm= -p "$child" 2>/dev/null || :)
+                            case "${comm##*/}" in
+                                tayga|pref64-discover) kill -USR2 "$child" 2>/dev/null || : ;;
+                            esac
+                        done
+                        ;;
+                esac
             fi
             if [ -r "/var/run/tayga-managed-$profile/tayga-status.json" ]; then cat "/var/run/tayga-managed-$profile/tayga-status.json"; fi
             exec service tayga-managed onestatus

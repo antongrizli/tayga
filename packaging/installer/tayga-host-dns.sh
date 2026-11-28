@@ -27,16 +27,27 @@ undo() {
     case "$backend" in
         file)
             if ! cmp -s "$resolv_conf" "$persistent/expected" && ! cmp -s "$resolv_conf" "$persistent/original"; then fail 'Resolver file was edited; DNS backup retained'; fi
-            cp -p "$persistent/original" "$resolv_conf.tayga-restore"
-            mv -f "$resolv_conf.tayga-restore" "$resolv_conf"
+            restore_tmp=$(mktemp "$(dirname "$resolv_conf")/.resolv.conf.tayga.XXXXXXXX")
+            cp -p "$persistent/original" "$restore_tmp"
+            mv -f "$restore_tmp" "$resolv_conf"
             sync
             rm -rf "$persistent"
             ;;
         nm)
             nm_owner=$(cat "$runtime/nm.owner")
             checkpoint=$(cat "$runtime/nm.checkpoint")
-            case "$nm_owner" in :[0-9]*.[0-9]*) ;; *) fail 'Invalid NetworkManager owner' ;; esac
-            case "$checkpoint" in /org/freedesktop/NetworkManager/Checkpoint/[0-9]*) ;; *) fail 'Invalid NetworkManager checkpoint' ;; esac
+            case "$nm_owner" in
+                :[0-9]*.[0-9]*)
+                    case "${nm_owner#:}" in *[!0-9.]*) fail 'Invalid NetworkManager owner' ;; esac
+                    ;;
+                *) fail 'Invalid NetworkManager owner' ;;
+            esac
+            case "$checkpoint" in
+                /org/freedesktop/NetworkManager/Checkpoint/[0-9]*)
+                    case "${checkpoint#/org/freedesktop/NetworkManager/Checkpoint/}" in *[!0-9]*) fail 'Invalid NetworkManager checkpoint' ;; esac
+                    ;;
+                *) fail 'Invalid NetworkManager checkpoint' ;;
+            esac
             if busctl --system --timeout=10 status "$nm_owner" >/dev/null 2>&1; then
                 result=$(nm_api CheckpointRollback o "$checkpoint")
                 # a{su}: exactly one device, return code 0 (success) or 1 (gone).
@@ -61,7 +72,12 @@ if [ "$policy" = public-nm ]; then
     [ "$action" = up ] || exit 0
     [ "$(nmcli -g GENERAL.STATE device show "$profile" | cut -d ' ' -f 1)" = 100 ] || fail 'CLAT must already be active in NetworkManager'
     device=$(nmcli -g GENERAL.DBUS-PATH device show "$profile")
-    case "$device" in /org/freedesktop/NetworkManager/Devices/[0-9]*) ;; *) fail 'Invalid NetworkManager device path' ;; esac
+    case "$device" in
+        /org/freedesktop/NetworkManager/Devices/[0-9]*)
+            case "${device#/org/freedesktop/NetworkManager/Devices/}" in *[!0-9]*) fail 'Invalid NetworkManager device path' ;; esac
+            ;;
+        *) fail 'Invalid NetworkManager device path' ;;
+    esac
     umask 077
     mkdir -p "$runtime"
     [ ! -L "$runtime" ] || fail 'Runtime directory must not be a symlink'
@@ -112,9 +128,11 @@ if [ "$policy" = public-resolvconf ] || [ "$policy" = public-file ]; then
         printf '%s\n' "$profile" > "$persistent/profile"
         printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$persistent/expected"
         printf 'file\n' > "$marker"
-        cp "$persistent/expected" "$resolv_conf.tayga-new"
+        new_tmp=$(mktemp "$(dirname "$resolv_conf")/.resolv.conf.tayga.XXXXXXXX")
+        cp "$persistent/expected" "$new_tmp"
+        chmod 644 "$new_tmp"
         sync
-        mv -f "$resolv_conf.tayga-new" "$resolv_conf"
+        mv -f "$new_tmp" "$resolv_conf"
     fi
     exit 0
 fi

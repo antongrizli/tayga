@@ -190,9 +190,11 @@ if [ "$action" = recover ]; then
     target_ver=$(cat "$journal/target_ver")
     : "$target_ver"
     active=$(cat "$journal/active_profile" 2>/dev/null || echo none)
+    case "$active" in ''|none|clat|nat64|siit) ;; *) fail "Invalid active profile in journal: $active" ;; esac
     was_active=$(cat "$journal/was_active" 2>/dev/null || echo no)
     init_type=$(cat "$journal/init_type" 2>/dev/null || echo none)
     apk_locked=$(cat "$journal/apk_locked" 2>/dev/null || echo no)
+    allow_untrusted_journal=$(cat "$journal/allow_untrusted" 2>/dev/null || echo no)
 
     echo "Recovering pending package upgrade (status: $status)..."
     recovery_ok=yes
@@ -204,7 +206,7 @@ if [ "$action" = recover ]; then
     fi
 
     trust_arg=
-    if [ "$kind" = apk ]; then
+    if [ "$kind" = apk ] && [ "$allow_untrusted_journal" = yes ]; then
         trust_arg="--allow-untrusted"
     fi
     case "$kind" in
@@ -456,7 +458,7 @@ if [ "$kind" = apk ] && apk info -e .tayga-managed-profile >/dev/null 2>&1; then
 fi
 
 trust_flag=
-if [ "$allow_untrusted" = yes ] || [ "${TAYGA_ALLOW_UNTRUSTED:-0}" = 1 ] || [ "${TAYGA_TESTING:-0}" = 1 ]; then
+if [ "$allow_untrusted" = yes ]; then
     trust_flag="--allow-untrusted"
 fi
 
@@ -483,6 +485,7 @@ esac
 active=
 if [ -f "$state/current" ]; then
     active=$(cat "$state/current")
+    case "$active" in ''|clat|nat64|siit) ;; *) fail "Invalid active profile: $active" ;; esac
 else
     for mode in clat nat64 siit; do
         if [ -f "$state/$mode.conf" ]; then
@@ -508,20 +511,21 @@ fi
 # Locate old package archive for rollback if previous package was installed
 old_pkg_archive=
 if [ -n "$old_pkg_explicit" ] && [ -f "$old_pkg_explicit" ]; then
+    [ ! -L "$old_pkg_explicit" ] || fail 'Old package archive must not be a symlink'
     old_pkg_archive=$old_pkg_explicit
 elif [ -n "$inst_ver" ]; then
     case "$kind" in
         deb)
             c=$(find /var/cache/apt/archives -name "tayga-managed_${inst_ver}*.deb" 2>/dev/null | head -n 1 || :)
-            [ -n "$c" ] && old_pkg_archive=$c
+            [ -n "$c" ] && [ ! -L "$c" ] && [ -f "$c" ] && [ -O "$c" ] && old_pkg_archive=$c
             ;;
         apk)
             c=$(find /var/cache/apk -name "tayga-managed-${inst_ver}*.apk" 2>/dev/null | head -n 1 || :)
-            [ -n "$c" ] && old_pkg_archive=$c
+            [ -n "$c" ] && [ ! -L "$c" ] && [ -f "$c" ] && [ -O "$c" ] && old_pkg_archive=$c
             ;;
         rpm)
             c=$(find /var/cache/dnf /var/cache/yum -name "tayga-managed-${inst_ver}*.rpm" 2>/dev/null | head -n 1 || :)
-            [ -n "$c" ] && old_pkg_archive=$c
+            [ -n "$c" ] && [ ! -L "$c" ] && [ -f "$c" ] && [ -O "$c" ] && old_pkg_archive=$c
             ;;
     esac
 fi
@@ -549,6 +553,10 @@ if [ -n "$inst_ver" ]; then
     esac
     [ "$old_pkg_name" = tayga-managed ] || fail "Old package identity mismatch: '$old_pkg_name'; expected tayga-managed"
     [ "$old_pkg_ver" = "$inst_ver" ] || fail "Old package version mismatch: $old_pkg_archive has '$old_pkg_ver', expected '$inst_ver'"
+    if [ "$kind" = apk ] && [ -z "$trust_flag" ]; then
+        apk add --simulate --force-non-repository "$old_pkg_archive" >/dev/null 2>&1 || \
+            fail "Old APK archive failed signature/preflight verification (pass --allow-untrusted to override)"
+    fi
 fi
 
 # Create persistent journal and stage immutable package copy
@@ -569,6 +577,7 @@ echo "${active:-none}" > "$journal/active_profile"
 echo "$was_active" > "$journal/was_active"
 echo "$init_type" > "$journal/init_type"
 echo "$apk_locked" > "$journal/apk_locked"
+echo "$allow_untrusted" > "$journal/allow_untrusted"
 echo "staged" > "$journal/status"
 
 if [ -n "$active" ] && [ -f "$state/$active.conf" ]; then
@@ -636,7 +645,7 @@ rollback() {
 
     if [ -f "$journal/old_pkg.archive" ]; then
         trust_arg=
-        if [ "$kind" = apk ]; then
+        if [ "$kind" = apk ] && [ "$allow_untrusted" = yes ]; then
             trust_arg="--allow-untrusted"
         fi
         case "$kind" in

@@ -89,7 +89,25 @@ esac
 PREF64="${PREF64:-auto}"
 UPLINK_DNS64="${UPLINK_DNS64:-${DNS64_SERVER:-}}"
 FALLBACK_TO_WELL_KNOWN_PREFIX="${FALLBACK_TO_WELL_KNOWN_PREFIX:-true}"
+ALLOW_PUBLIC_NAT64_FALLBACK="${ALLOW_PUBLIC_NAT64_FALLBACK:-false}"
 PREF64_SOURCE="manual"
+
+case "$TAYGA_RUNTIME_DIR" in
+  /*) ;;
+  *) echo "ERROR: TAYGA_RUNTIME_DIR must be absolute (got '$TAYGA_RUNTIME_DIR')" >&2; exit 64 ;;
+esac
+case "$TAYGA_RUNTIME_DIR" in
+  *[!a-zA-Z0-9_./+-]*) echo "ERROR: Invalid TAYGA_RUNTIME_DIR '$TAYGA_RUNTIME_DIR'" >&2; exit 64 ;;
+esac
+case "$ALLOW_PUBLIC_NAT64_FALLBACK" in
+  true|false) ;;
+  *) echo "ERROR: ALLOW_PUBLIC_NAT64_FALLBACK must be 'true' or 'false' (got '$ALLOW_PUBLIC_NAT64_FALLBACK')" >&2; exit 64 ;;
+esac
+if [ -n "$UPLINK_DNS64" ]; then
+  case "$UPLINK_DNS64" in
+    *[!0-9a-fA-F:.]*) echo "ERROR: Invalid UPLINK_DNS64 '$UPLINK_DNS64'" >&2; exit 64 ;;
+  esac
+fi
 
 if [ "$PREF64" = "auto" ]; then
   echo "==> Discovering NAT64 prefix (RFC 8781 RA, then RFC 7050 ipv4only.arpa)..."
@@ -119,7 +137,11 @@ if [ "$PREF64" = "auto" ]; then
       DISCOVERED=$(/usr/local/sbin/pref64-discover -s "$UPLINK_DNS64" 2>/dev/null || true)
     fi
     if [ -z "$DISCOVERED" ]; then
-      DISCOVERED=$(/usr/local/sbin/pref64-discover 2>/dev/null || true)
+      if [ "$ALLOW_PUBLIC_NAT64_FALLBACK" = "true" ]; then
+        DISCOVERED=$(/usr/local/sbin/pref64-discover --allow-public-fallback 2>/dev/null || true)
+      else
+        DISCOVERED=$(/usr/local/sbin/pref64-discover 2>/dev/null || true)
+      fi
     fi
   fi
 
@@ -144,6 +166,12 @@ fi
 
 # Validate prefix length if format is prefix/len
 case "$PREF64" in
+  ''|*[!0-9a-fA-F:./]*)
+    echo "ERROR: Invalid characters in PREF64 '$PREF64'." >&2
+    exit 64
+    ;;
+esac
+case "$PREF64" in
   */32|*/40|*/48|*/56|*/64|*/96) ;;
   *)
     echo "ERROR: Unsupported or invalid PREF64 '$PREF64'. Prefix length must be 32, 40, 48, 56, 64, or 96." >&2
@@ -159,6 +187,31 @@ V6_CLIENT="${CLAT_V6_CLIENT:-fd9b:64:1:ff::10}"
 V6_TAYGA="${CLAT_V6_TAYGA:-fd9b:64:1:ff::11}"
 V6_HOST="${CLAT_V6_HOST:-fd9b:64:1:ff::12}"
 ROUTER4="${ROUTER4:-172.31.64.1}"
+
+for v4_val in "$V4_CLIENT" "$V4_TAYGA" "$V4_HOST" "$ROUTER4"; do
+  case "$v4_val" in
+    ''|*[!0-9.]*) echo "ERROR: Invalid IPv4 address '$v4_val'" >&2; exit 64 ;;
+  esac
+done
+for v6_val in "$V6_CLIENT" "$V6_TAYGA" "$V6_HOST"; do
+  case "$v6_val" in
+    ''|*[!0-9a-fA-F:]*) echo "ERROR: Invalid IPv6 address '$v6_val'" >&2; exit 64 ;;
+  esac
+  case "$v6_val" in
+    *:*) ;;
+    *) echo "ERROR: Invalid IPv6 address '$v6_val'" >&2; exit 64 ;;
+  esac
+done
+if [ -n "${CLAT_UPLINK_IF:-}" ]; then
+  case "$CLAT_UPLINK_IF" in
+    *[!a-zA-Z0-9_.:-]*) echo "ERROR: Invalid CLAT_UPLINK_IF '$CLAT_UPLINK_IF'" >&2; exit 64 ;;
+  esac
+fi
+if [ -n "${CLAT_WORKER_AFFINITY:-}" ]; then
+  case "$CLAT_WORKER_AFFINITY" in
+    *[!0-9a-zA-Z,-]*) echo "ERROR: Invalid CLAT_WORKER_AFFINITY '$CLAT_WORKER_AFFINITY'" >&2; exit 64 ;;
+  esac
+fi
 
 # Determine uplink interface towards RouterOS gateway
 UPLINK_IF="${CLAT_UPLINK_IF:-}"
@@ -177,6 +230,9 @@ if [ -z "$UPLINK_IF" ] || ! ip link show dev "$UPLINK_IF" >/dev/null 2>&1; then
   echo "ERROR: Cannot determine uplink interface for router $ROUTER4" >&2
   exit 1
 fi
+case "$UPLINK_IF" in
+  *[!a-zA-Z0-9_.:-]*) echo "ERROR: Invalid uplink interface '$UPLINK_IF'" >&2; exit 64 ;;
+esac
 
 echo "============================================================"
 echo " TAYGA Unified CLAT (Customer-Side Translator RFC 6877)"
@@ -259,6 +315,13 @@ cat > "$TAYGA_RUNTIME_DIR/clat-info.json" <<INFO_EOF
 }
 INFO_EOF
 
+TAYGA_PRIV_ARGS=""
+if [ "$(id -u)" -eq 0 ] && id tayga >/dev/null 2>&1; then
+  chgrp tayga "$TAYGA_RUNTIME_DIR"
+  chmod 0775 "$TAYGA_RUNTIME_DIR"
+  TAYGA_PRIV_ARGS="-u tayga -g tayga"
+fi
+
 if [ "$PREF64_SOURCE" = rfc8781_ra ]; then
   printf '# installer-pref64-interface %s\n' "$RA_IFACE" >> "$TAYGA_RUNTIME_DIR/clat.conf"
   # Hand over what was just learned (prefix + remaining lifetime) so the supervisor
@@ -267,8 +330,10 @@ if [ "$PREF64_SOURCE" = rfc8781_ra ]; then
   if [ -n "${RA_LIFETIME:-}" ] && [ "$RA_LIFETIME" -gt 0 ]; then
     set -- "$@" --initial-prefix "$PREF64" --initial-lifetime "$RA_LIFETIME"
   fi
-  exec /usr/local/sbin/pref64-discover --supervise-ra "$TAYGA_RUNTIME_DIR/clat.conf" "$@" -- /usr/sbin/tayga -c "$TAYGA_RUNTIME_DIR/clat.conf" -d
+  # shellcheck disable=SC2086
+  exec /usr/local/sbin/pref64-discover --supervise-ra "$TAYGA_RUNTIME_DIR/clat.conf" "$@" -- /usr/sbin/tayga -c "$TAYGA_RUNTIME_DIR/clat.conf" -d $TAYGA_PRIV_ARGS
 fi
 
 echo "==> Launching TAYGA daemon in foreground..."
-exec /usr/sbin/tayga -c "$TAYGA_RUNTIME_DIR/clat.conf" -d
+# shellcheck disable=SC2086
+exec /usr/sbin/tayga -c "$TAYGA_RUNTIME_DIR/clat.conf" -d $TAYGA_PRIV_ARGS

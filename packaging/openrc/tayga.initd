@@ -2,14 +2,14 @@
 description='Simple, no-fuss NAT64 for Linux'
 pidfile=${pidfile:=/run/${RC_SVCNAME}pid}
 datadir=${datadir:=/var/lib/tayga}
-user=${user:=nobody}
-group=${group:=nogroup}
+user=${user:=tayga}
+group=${group:=tayga}
 
 command='/usr/sbin/tayga'
 command_args="-p ${pidfile} -u ${user} -g ${group}"
 
 start_pre() {
-	checkpath --directory --owner ${user}:${group} ${datadir}  
+	checkpath --directory --mode 0700 --owner ${user}:${group} ${datadir}  
     # Only initialize the tun adapter on first start
     if [ "${RC_CMD}" != "restart" ] ; then
         # Create tun adapter

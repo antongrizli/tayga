@@ -105,6 +105,39 @@ static __always_inline void bump_stat(int which)
 		st->slow_fallback++;
 }
 
+static __always_inline int bpf_validate_ip4(__be32 addr)
+{
+	__u32 h = bpf_ntohl(addr);
+	if ((h & 0xff000000u) == 0x00000000u) return -1; /* 0.0.0.0/8 */
+	if ((h & 0xff000000u) == 0x7f000000u) return -1; /* 127.0.0.0/8 */
+	if ((h & 0xffff0000u) == 0xa9fe0000u) return -1; /* 169.254.0.0/16 */
+	if ((h & 0xf0000000u) == 0xe0000000u) return -1; /* 224.0.0.0/4 */
+	if ((h & 0xf0000000u) == 0xf0000000u) return -1; /* 240.0.0.0/4 */
+	return 0;
+}
+
+static __always_inline int bpf_is_wkpf_private(const struct tayga_bpf_cfg *cfg,
+					       __be32 addr)
+{
+	/* Check if prefix is Well-Known Prefix 64:ff9b::/96 */
+	if (cfg->pref64_words[0] != bpf_htonl(0x0064ff9bu) ||
+	    cfg->pref64_words[1] != 0 || cfg->pref64_words[2] != 0)
+		return 0;
+	__u32 h = bpf_ntohl(addr);
+	if ((h & 0xff000000u) == 0x0a000000u) return 1; /* 10.0.0.0/8 */
+	if ((h & 0xffc00000u) == 0x64400000u) return 1; /* 100.64.0.0/10 */
+	if ((h & 0xfff00000u) == 0xac100000u) return 1; /* 172.16.0.0/12 */
+	if ((h & 0xffffff00u) == 0xc0000200u) return 1; /* 192.0.2.0/24 */
+	if ((h & 0xffffff00u) == 0xc0586300u) return 1; /* 192.88.99.0/24 */
+	if ((h & 0xffff0000u) == 0xc0a80000u) return 1; /* 192.168.0.0/16 */
+	if ((h & 0xfffe0000u) == 0xc6120000u) return 1; /* 198.18.0.0/15 */
+	if ((h & 0xffffff00u) == 0xc6336400u) return 1; /* 198.51.100.0/24 */
+	if ((h & 0xffffff00u) == 0xcb007100u) return 1; /* 203.0.113.0/24 */
+	if ((h & 0xffffff00u) == 0xc0000000u &&
+	    (h & 0xfffffff8u) != 0xc0000000u) return 1; /* 192.0.0.0/24 except /29 */
+	return 0;
+}
+
 static __always_inline int translate_4to6(struct __sk_buff *skb,
 					  const struct tayga_bpf_cfg *cfg)
 {
@@ -124,19 +157,45 @@ static __always_inline int translate_4to6(struct __sk_buff *skb,
 		return TC_ACT_OK;
 	}
 
-	struct tayga_lpm4_key skey = { .prefixlen = 32, .addr = ip4->saddr };
+	__u16 tot_len = bpf_ntohs(ip4->tot_len);
+	if (tot_len < sizeof(*ip4) || (__u32)sizeof(*eth) + tot_len > skb->len) {
+		bump_stat(2);
+		return TC_ACT_OK;
+	}
+
+	if (ip4->protocol == IPPROTO_TCP) {
+		struct tcphdr *tcph = (void *)(ip4 + 1);
+		if ((void *)(tcph + 1) > data_end) {
+			bump_stat(2);
+			return TC_ACT_OK;
+		}
+	} else {
+		struct udphdr *udph = (void *)(ip4 + 1);
+		if ((void *)(udph + 1) > data_end || udph->check == 0) {
+			bump_stat(2);
+			return TC_ACT_OK;
+		}
+	}
+
+	__u32 saddr4 = ip4->saddr;
+	__u32 daddr4 = ip4->daddr;
+	if (bpf_validate_ip4(saddr4) < 0 || bpf_validate_ip4(daddr4) < 0 ||
+	    bpf_is_wkpf_private(cfg, daddr4)) {
+		bump_stat(2);
+		return TC_ACT_OK;
+	}
+
+	struct tayga_lpm4_key skey = { .prefixlen = 32, .addr = saddr4 };
 	struct tayga_eam_val *src_eam = bpf_map_lookup_elem(&tayga_eam4_map, &skey);
 	if (!src_eam) {
 		bump_stat(2);
 		return TC_ACT_OK;
 	}
 
-	__u32 saddr4 = ip4->saddr;
-	__u32 daddr4 = ip4->daddr;
 	__u8 proto = ip4->protocol;
 	__u8 ttl = (__u8)(ip4->ttl - 1);
 	__u8 tos = ip4->tos;
-	__u16 payload_len = (__u16)(bpf_ntohs(ip4->tot_len) - sizeof(*ip4));
+	__u16 payload_len = (__u16)(tot_len - sizeof(*ip4));
 
 	struct ipv6hdr ip6 = {
 		.version = 6,
@@ -170,14 +229,15 @@ static __always_inline int translate_4to6(struct __sk_buff *skb,
 	__u32 csum_off = sizeof(struct ethhdr) + sizeof(struct ipv6hdr) +
 		(proto == IPPROTO_TCP ? offsetof(struct tcphdr, check)
 				      : offsetof(struct udphdr, check));
-	bpf_l4_csum_replace(skb, csum_off, saddr4, ip6.saddr.s6_addr32[0], BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, 0, ip6.saddr.s6_addr32[1], BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, 0, ip6.saddr.s6_addr32[2], BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, 0, ip6.saddr.s6_addr32[3], BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, daddr4, ip6.daddr.s6_addr32[0], BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, 0, ip6.daddr.s6_addr32[1], BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, 0, ip6.daddr.s6_addr32[2], BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, 0, ip6.daddr.s6_addr32[3], BPF_F_PSEUDO_HDR | sizeof(__u32));
+	if (bpf_l4_csum_replace(skb, csum_off, saddr4, ip6.saddr.s6_addr32[0], BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, 0, ip6.saddr.s6_addr32[1], BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, 0, ip6.saddr.s6_addr32[2], BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, 0, ip6.saddr.s6_addr32[3], BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, daddr4, ip6.daddr.s6_addr32[0], BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, 0, ip6.daddr.s6_addr32[1], BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, 0, ip6.daddr.s6_addr32[2], BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, 0, ip6.daddr.s6_addr32[3], BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0)
+		return TC_ACT_SHOT;
 
 	bump_stat(0);
 	return TC_ACT_OK;
@@ -204,6 +264,27 @@ static __always_inline int translate_6to4(struct __sk_buff *skb,
 		return TC_ACT_OK;
 	}
 
+	__u16 plen6 = bpf_ntohs(ip6->payload_len);
+	if (plen6 > 65535 - sizeof(struct iphdr) ||
+	    (__u32)sizeof(*eth) + sizeof(*ip6) + plen6 > skb->len) {
+		bump_stat(2);
+		return TC_ACT_OK;
+	}
+
+	if (ip6->nexthdr == IPPROTO_TCP) {
+		struct tcphdr *tcph = (void *)(ip6 + 1);
+		if ((void *)(tcph + 1) > data_end) {
+			bump_stat(2);
+			return TC_ACT_OK;
+		}
+	} else {
+		struct udphdr *udph = (void *)(ip6 + 1);
+		if ((void *)(udph + 1) > data_end || udph->check == 0) {
+			bump_stat(2);
+			return TC_ACT_OK;
+		}
+	}
+
 	struct tayga_lpm6_key dkey = {
 		.prefixlen = 128,
 		.addr = {
@@ -227,12 +308,17 @@ static __always_inline int translate_6to4(struct __sk_buff *skb,
 	};
 
 	__u32 daddr4 = tayga_bpf_eam_6to4(daddr6, dst_eam);
+	if (bpf_validate_ip4(saddr6[3]) < 0 || bpf_validate_ip4(daddr4) < 0 ||
+	    bpf_is_wkpf_private(cfg, saddr6[3])) {
+		bump_stat(2);
+		return TC_ACT_OK;
+	}
 
 	struct iphdr ip4 = {
 		.version = 4,
 		.ihl = 5,
 		.tos = (__u8)((ip6->priority << 4) | (ip6->flow_lbl[0] >> 4)),
-		.tot_len = bpf_htons((__u16)(bpf_ntohs(ip6->payload_len) + sizeof(struct iphdr))),
+		.tot_len = bpf_htons((__u16)(plen6 + sizeof(struct iphdr))),
 		.id = 0,
 		.frag_off = bpf_htons(0x4000), /* DF */
 		.ttl = (__u8)(ip6->hop_limit - 1),
@@ -257,19 +343,21 @@ static __always_inline int translate_6to4(struct __sk_buff *skb,
 	__u32 csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) +
 		(ip4.protocol == IPPROTO_TCP ? offsetof(struct tcphdr, check)
 					     : offsetof(struct udphdr, check));
-	bpf_l4_csum_replace(skb, csum_off, saddr6[0], ip4.saddr, BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, saddr6[1], 0, BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, saddr6[2], 0, BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, saddr6[3], 0, BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, daddr6[0], ip4.daddr, BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, daddr6[1], 0, BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, daddr6[2], 0, BPF_F_PSEUDO_HDR | sizeof(__u32));
-	bpf_l4_csum_replace(skb, csum_off, daddr6[3], 0, BPF_F_PSEUDO_HDR | sizeof(__u32));
+	if (bpf_l4_csum_replace(skb, csum_off, saddr6[0], ip4.saddr, BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, saddr6[1], 0, BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, saddr6[2], 0, BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, saddr6[3], 0, BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, daddr6[0], ip4.daddr, BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, daddr6[1], 0, BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, daddr6[2], 0, BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0 ||
+	    bpf_l4_csum_replace(skb, csum_off, daddr6[3], 0, BPF_F_PSEUDO_HDR | sizeof(__u32)) < 0)
+		return TC_ACT_SHOT;
 
 	__u32 ip4_csum_off = sizeof(struct ethhdr) + offsetof(struct iphdr, check);
 	__u16 *words = (__u16 *)&ip4;
 	for (int i = 0; i < 10; i++)
-		bpf_l3_csum_replace(skb, ip4_csum_off, 0, words[i], sizeof(__u16));
+		if (bpf_l3_csum_replace(skb, ip4_csum_off, 0, words[i], sizeof(__u16)) < 0)
+			return TC_ACT_SHOT;
 
 	bump_stat(1);
 	return TC_ACT_OK;

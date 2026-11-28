@@ -144,41 +144,56 @@ struct map6 *assign_dynamic(const struct in6_addr *addr6)
 	/* Search both halves of the circular range. Walk free runs rather than
 	 * individual addresses, and skip entire static overrides. Wide bounds
 	 * avoid wrapping at the end of the IPv4 address space. */
-	uint64_t first = pool->free_head.addr | (base & max);
-	for (int pass = 0; pass < 2; ++pass) {
-		uint64_t low = pass ? pool->free_head.addr : first;
-		uint64_t high = pass ? first : (uint64_t)pool->free_head.addr + max + 1;
-		list_for_each(entry, &pool->free_list) {
-			f = list_entry(entry, struct free_addr, list);
-			uint64_t addr = (uint64_t)f->addr + 1;
-			uint64_t end = (uint64_t)f->addr + f->count + 1;
-			if (addr < low) addr = low;
-			if (end > high) end = high;
-			while (addr < end) {
-				addr4.s_addr = htonl((uint32_t)addr);
-				m4 = find_map4(&addr4);
-				if (m4 == &pool->map4) {
-					d = alloc_map_dynamic(addr6, &addr4, f);
-					if (!d) return NULL;
-					print_dyn_change("assigned", d);
-					gcfg.map_write_pending = 1;
-					goto activate;
+	if (pool->free_count > 0 && !pool->scan_exhausted) {
+		uint64_t first = pool->free_head.addr | (base & max);
+		for (int pass = 0; pass < 2; ++pass) {
+			uint64_t low = pass ? pool->free_head.addr : first;
+			uint64_t high = pass ? first : (uint64_t)pool->free_head.addr + max + 1;
+			list_for_each(entry, &pool->free_list) {
+				f = list_entry(entry, struct free_addr, list);
+				uint64_t addr = (uint64_t)f->addr + 1;
+				uint64_t end = (uint64_t)f->addr + f->count + 1;
+				if (addr < low) addr = low;
+				if (end > high) end = high;
+				while (addr < end) {
+					addr4.s_addr = htonl((uint32_t)addr);
+					m4 = find_map4(&addr4);
+					if (m4 == &pool->map4) {
+						d = alloc_map_dynamic(addr6, &addr4, f);
+						if (!d) return NULL;
+						if (pool->free_count > 0)
+							pool->free_count--;
+						print_dyn_change("assigned", d);
+						gcfg.map_write_pending = 1;
+						goto activate;
+					}
+					if (!m4) break;
+					addr = (uint64_t)(ntohl(m4->addr.s_addr) |
+							~ntohl(m4->mask.s_addr)) + 1;
 				}
-				if (!m4) break;
-				addr = (uint64_t)(ntohl(m4->addr.s_addr) |
-						~ntohl(m4->mask.s_addr)) + 1;
 			}
 		}
+		pool->scan_exhausted = 1;
 	}
 
+	time_t cur = atomic_load_explicit(&now, memory_order_relaxed);
+	int should_log = (pool->last_exhaust_log == 0 || cur < pool->last_exhaust_log ||
+			  cur - pool->last_exhaust_log >= 10);
+
 	if (list_empty(&pool->dormant_list)) {
-		slog(LOG_WARNING, "Dynamic pool exhausted: no free or dormant addresses available\n");
+		if (should_log) {
+			pool->last_exhaust_log = cur;
+			slog(LOG_WARNING, "Dynamic pool exhausted: no free or dormant addresses available\n");
+		}
 		return NULL;
 	}
 
 	d = list_entry(pool->dormant_list.prev, struct map_dynamic, list);
-	slog(LOG_NOTICE, "Dynamic pool exhausted: reassigning dormant lease (idle %ld s)\n",
-	     (long)(now - d->last_use));
+	if (should_log) {
+		pool->last_exhaust_log = cur;
+		slog(LOG_NOTICE, "Dynamic pool exhausted: reassigning dormant lease (idle %ld s)\n",
+		     (long)(cur - d->last_use));
+	}
 	d->map6.addr = *addr6;
 	print_dyn_change("reassigned", d);
 	gcfg.map_write_pending = 1;
@@ -248,6 +263,8 @@ static void load_map(struct dynamic_pool *pool, const struct in6_addr *addr6,
 	d = alloc_map_dynamic(addr6, addr4, f);
 	if (!d)
 		return;
+	if (pool->free_count > 0)
+		pool->free_count--;
 	d->last_use = last_use;
 	move_to_dormant(d, pool);
 }
@@ -289,12 +306,27 @@ void load_dynamic(struct dynamic_pool *pool)
 	atomic_store_explicit(&now, tayga_mono_sec(), memory_order_relaxed);
 	time_t mono_now = atomic_load_explicit(&now, memory_order_relaxed);
 
-	in = fopen(MAP_FILE, "r");
-	if (!in) {
+	int map_fd = open(MAP_FILE, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (map_fd < 0) {
 		if (errno != ENOENT)
 			slog(LOG_ERR, "Unable to open %s/%s, ignoring: %s\n",
 					gcfg.data_dir, MAP_FILE,
 					strerror(errno));
+		return;
+	}
+	struct stat map_st;
+	if (fstat(map_fd, &map_st) < 0 || !S_ISREG(map_st.st_mode)) {
+		slog(LOG_ERR, "Refusing non-regular %s/%s, ignoring\n",
+				gcfg.data_dir, MAP_FILE);
+		close(map_fd);
+		return;
+	}
+	in = fdopen(map_fd, "r");
+	if (!in) {
+		slog(LOG_ERR, "Unable to open %s/%s, ignoring: %s\n",
+				gcfg.data_dir, MAP_FILE,
+				strerror(errno));
+		close(map_fd);
 		return;
 	}
 	while (fgets(line, sizeof(line), in)) {
@@ -439,6 +471,8 @@ void dynamic_maint(struct dynamic_pool *pool, int shutdown)
 			break;
 		f = list_entry(d->free.list.prev, struct free_addr, list);
 		f->count += d->free.count + 1;
+		pool->free_count++;
+		pool->scan_exhausted = 0;
 		list_del(&d->free.list);
 		list_del(&d->list);
 		/* d came from the dormant list, never from the mapped list;
@@ -489,13 +523,14 @@ void dynamic_maint(struct dynamic_pool *pool, int shutdown)
 	free(rows);
 }
 
-void dynamic_get_stats(const struct dynamic_pool *pool, uint32_t *mapped, uint32_t *dormant, uint32_t *free_addrs)
+void dynamic_get_stats(uint32_t *mapped, uint32_t *dormant, uint32_t *free_addrs)
 {
 	uint32_t m = 0, d = 0, f = 0;
 	struct list_head *entry;
 
+	pthread_mutex_lock(&gcfg.map_mutex);
+	const struct dynamic_pool *pool = gcfg.dynamic_pool;
 	if (pool) {
-		pthread_mutex_lock(&gcfg.map_mutex);
 		list_for_each(entry, &pool->mapped_list)
 			m++;
 		list_for_each(entry, &pool->dormant_list)
@@ -504,8 +539,8 @@ void dynamic_get_stats(const struct dynamic_pool *pool, uint32_t *mapped, uint32
 			struct free_addr *fa = list_entry(entry, struct free_addr, list);
 			f += fa->count;
 		}
-		pthread_mutex_unlock(&gcfg.map_mutex);
 	}
+	pthread_mutex_unlock(&gcfg.map_mutex);
 
 	if (mapped)
 		*mapped = m;
@@ -513,5 +548,44 @@ void dynamic_get_stats(const struct dynamic_pool *pool, uint32_t *mapped, uint32
 		*dormant = d;
 	if (free_addrs)
 		*free_addrs = f;
+}
+
+void dynamic_evict_lease(struct dynamic_pool *pool, struct map_dynamic *d)
+{
+	struct free_addr *f;
+
+	if (!pool || !d)
+		return;
+	f = list_entry(d->free.list.prev, struct free_addr, list);
+	f->count += d->free.count + 1;
+	pool->free_count++;
+	pool->scan_exhausted = 0;
+	list_del(&d->free.list);
+	list_del(&d->list);
+	gcfg.map_write_pending = 1;
+	free(d);
+}
+
+void dynamic_free_pool(struct dynamic_pool *pool)
+{
+	struct list_head *entry, *next;
+
+	if (!pool)
+		return;
+	list_for_each_safe(entry, next, &pool->mapped_list) {
+		struct map_dynamic *d = list_entry(entry, struct map_dynamic, list);
+		list_del(&d->map4.list);
+		list_del(&d->map6.list);
+		list_del(&d->free.list);
+		list_del(&d->list);
+		free(d);
+	}
+	list_for_each_safe(entry, next, &pool->dormant_list) {
+		struct map_dynamic *d = list_entry(entry, struct map_dynamic, list);
+		list_del(&d->free.list);
+		list_del(&d->list);
+		free(d);
+	}
+	free(pool);
 }
 

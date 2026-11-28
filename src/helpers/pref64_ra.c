@@ -24,9 +24,20 @@ int is_valid_pref64_prefix(const struct in6_addr *p, int plen)
 {
     static const uint8_t zero[16] = {0};
     const uint8_t *b = p->s6_addr;
+    if (plen != 32 && plen != 40 && plen != 48 && plen != 56 && plen != 64 && plen != 96)
+        return 0;
     if (!memcmp(b, zero, 16) || b[0] == 0xff || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80))
         return 0;
-    return plen == 32 || plen == 40 || plen == 48 || plen == 56 || plen == 64 || plen == 96;
+    /* Well-Known Prefix 64:ff9b::/96 vs RFC 8215 64:ff9b:1::/48 local-use space */
+    if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b) {
+        if (!memcmp(b + 4, zero, 8))
+            return plen == 96;
+        return 1;
+    }
+    /* Match tayga validate_ip6_addr(): reject other 00xx:: reserved prefixes */
+    if (!b[0])
+        return 0;
+    return 1;
 }
 
 int parse_ra_pref64_update(const uint8_t *ra, size_t ra_len, struct in6_addr *out_prefix,
@@ -134,6 +145,19 @@ void ra_table_init(struct ra_table *t)
     memset(t, 0, sizeof(*t));
 }
 
+void ra_table_set_active(struct ra_table *t, const struct in6_addr *active, int active_len)
+{
+    if (!t)
+        return;
+    if (active && active_len > 0) {
+        t->active = *active;
+        t->active_len = active_len;
+    } else {
+        memset(&t->active, 0, sizeof(t->active));
+        t->active_len = 0;
+    }
+}
+
 /* A prefix learned out of band (container start-up): it lives until its
  * deadline or until the first real RA arrives. */
 void ra_table_add_provisional(struct ra_table *t, const struct in6_addr *prefix, int plen,
@@ -184,19 +208,29 @@ void ra_table_apply(struct ra_table *t, const struct in6_addr *router,
         }
     }
     for (int k = 0; k < n; k++) {
-        struct ra_candidate *slot = NULL, *oldest = NULL;
+        struct ra_candidate *slot = NULL, *oldest = NULL, *same_router_oldest = NULL;
+        int router_slots = 0;
         for (int i = 0; i < RA_CANDIDATES; i++) {
             struct ra_candidate *c = &t->c[i];
             if (!c->used) {
                 if (!slot) slot = c;
                 continue;
             }
-            if (!oldest || c->deadline < oldest->deadline)
-                oldest = c;
-            if (!memcmp(&c->router, router, sizeof(*router)) &&
+            int same_r = !memcmp(&c->router, router, sizeof(*router));
+            if (same_r)
+                router_slots++;
+            if (same_r &&
                 same_prefix(&c->prefix, c->plen, &opts[k].prefix, opts[k].plen)) {
                 slot = c;
                 break;
+            }
+            int is_active = t->active_len > 0 &&
+                            same_prefix(&c->prefix, c->plen, &t->active, t->active_len);
+            if (!is_active) {
+                if (!oldest || c->deadline < oldest->deadline)
+                    oldest = c;
+                if (same_r && (!same_router_oldest || c->deadline < same_router_oldest->deadline))
+                    same_router_oldest = c;
             }
         }
         int existing = slot && slot->used;
@@ -205,8 +239,14 @@ void ra_table_apply(struct ra_table *t, const struct in6_addr *router,
                 slot->used = 0;
             continue;
         }
-        if (!slot)
-            slot = oldest;
+        if (!slot) {
+            /* Per-router cap prevents one host flooding out other routers' entries,
+             * and the active prefix is never evicted while still advertised. */
+            if (router_slots >= 2)
+                slot = same_router_oldest;
+            else
+                slot = oldest;
+        }
         if (!slot)
             continue;
         memset(slot, 0, sizeof(*slot));

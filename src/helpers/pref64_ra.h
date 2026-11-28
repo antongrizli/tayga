@@ -30,6 +30,8 @@ struct ra_candidate {
 
 struct ra_table {
     struct ra_candidate c[RA_CANDIDATES];
+    struct in6_addr active;
+    int active_len;
 };
 
 int is_valid_pref64_prefix(const struct in6_addr *p, int plen);
@@ -40,6 +42,7 @@ int parse_ra_pref64_option(const uint8_t *ra, size_t ra_len, struct in6_addr *ou
                            int *out_plen, uint32_t *out_lifetime_sec);
 int parse_ra_pref64_all(const uint8_t *ra, size_t ra_len, struct ra_option *out, int max);
 void ra_table_init(struct ra_table *t);
+void ra_table_set_active(struct ra_table *t, const struct in6_addr *active, int active_len);
 void ra_table_add_provisional(struct ra_table *t, const struct in6_addr *prefix, int plen,
                               uint32_t life, time_t now);
 void ra_table_apply(struct ra_table *t, const struct in6_addr *router,

@@ -20,10 +20,23 @@ def answer(d, a):
     soa = label == b'soa' and qtype == 1
     resp = bytearray(d[:2]) + struct.pack('>HHHHH', flags, 1, 1 if qtype == 1 else 0, 1 if soa else 0, 0) + d[12:qend]
     if qtype == 1:
-        resp += b'\xc0\x0c' + struct.pack('>HHIH', 1, 1, ttl, 4) + bytes([1, 2, 3, 4])
+        ip4 = bytes([1, 2, 3, 4])
+        if label == b'priv': ip4 = bytes([10, 0, 0, 1])
+        elif label == b'loop': ip4 = bytes([127, 0, 0, 1])
+        elif label == b'meta': ip4 = bytes([169, 254, 169, 254])
+        resp += b'\xc0\x0c' + struct.pack('>HHIH', 1, 1, ttl, 4) + ip4
     if soa:
         rdata = b'\x02ns\xc0\x0c' + b'\x04host\xc0\x0c' + struct.pack('>IIIII', 1, 7200, 900, 604800, 45)
         resp += b'\xc0\x0c' + struct.pack('>HHIH', 6, 1, 600, len(rdata)) + rdata
+    if label == b'spoof' and qtype == 1:
+        # Inject an invalid QR=0 packet followed by a wrong-QNAME packet before the valid answer.
+        bad_qr = bytearray(resp)
+        bad_qr[2] &= 0x7f
+        up.sendto(bytes(bad_qr), a)
+        bad_q = bytearray(resp[:2]) + struct.pack('>HHHHH', flags, 1, 1, 0, 0) + b'\x05other\x03com\x00' + struct.pack('>HH', 1, 1)
+        bad_q += b'\xc0\x0c' + struct.pack('>HHIH', 1, 1, 60, 4) + bytes([9, 9, 9, 9])
+        up.sendto(bytes(bad_q), a)
+        time.sleep(0.05)
     up.sendto(bytes(resp), a)
 def upstream():
     while True:
@@ -81,6 +94,25 @@ try:
     assert fast.endswith(socket.inet_pton(socket.AF_INET6, '64:ff9b::102:304'))
     assert fast_took < 0.5, 'fast name waited for the slow one: %.2fs' % fast_took
     assert slow['took'] >= 1.4 and slow['reply'].endswith(socket.inet_pton(socket.AF_INET6, '64:ff9b::102:304'))
+    # SEC-07: private/loopback/metadata IPv4 A records must NOT be synthesized under 64:ff9b::/96
+    for excluded_name in ('priv.example.com', 'loop.example.com', 'meta.example.com'):
+        ex_r = query(False, False, name=excluded_name)
+        assert struct.unpack('>H', ex_r[6:8])[0] == 0, 'expected NODATA for %s' % excluded_name
+    # F4: UDP listener must not allow SO_REUSEADDR socket hijacking on the bound port
+    hijack = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        hijack.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            hijack.bind(('127.0.0.1', port))
+        except OSError:
+            pass
+        else:
+            raise AssertionError('SO_REUSEADDR unexpectedly bound active DNS64 UDP port')
+    finally:
+        hijack.close()
+    # SEC-07: spoofed QR=0 / wrong-QNAME upstream replies are ignored
+    sp_r = query(False, False, name='spoof.example.com')
+    assert sp_r.endswith(socket.inet_pton(socket.AF_INET6, '64:ff9b::102:304')), sp_r.hex()
     srv.terminate(); srv.wait(timeout=5)
     # Independently build the RFC 6052 byte layout for every supported PLC.
     for plen in (32, 40, 48, 56, 64, 96):

@@ -14,6 +14,9 @@ ExecSearchPath=/usr/local/sbin:/usr/sbin
 ExecStart=tayga --config /etc/tayga/%i.conf --journal --nodetach
 
 # Hardening options
+DynamicUser=true
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
 PrivateTmp=true
 StateDirectory=tayga-%i
 NoNewPrivileges=true
@@ -25,6 +28,13 @@ ProtectKernelModules=true
 ProtectKernelLogs=true
 ProtectControlGroups=true
 RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+UMask=0027
 
 [Install]
 WantedBy=multi-user.target

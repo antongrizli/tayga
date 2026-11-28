@@ -32,17 +32,6 @@ static char *tmap6[100] = {0};
 static char *tun_ip[100] = {0};
 static char *tun_route[100] = {0};
 
-/* assign_dynamic
- * required for addrmap.c to link
- * we need addrmap.c for this test
- * but do not need dyanmic
- */
-struct map6 *assign_dynamic(const struct in6_addr *addr6) {
-    (void)addr6;
-    return NULL;
-}
-
-
 /* Function to simulate getenv
  * set getenv_case to a nonzero number to change the return
  * Then verify that it is zero and has been read
@@ -1682,6 +1671,84 @@ static void test_config_reload(void) {
     pthread_mutex_destroy(&gcfg.map_mutex);
 }
 
+static void test_config_reload_dynamic_pool(void) {
+    char conffile[] = "/tmp/tayga_unit_reload_dyn.conf";
+    FILE *fd;
+
+    printf("TEST CASES FOR CONFIG RELOAD WITH DYNAMIC POOL\n");
+
+    config_init();
+    pthread_mutex_init(&gcfg.map_mutex, NULL);
+    pthread_mutex_init(&gcfg.cache_mutex, NULL);
+
+    fd = fopen(conffile, "w");
+    expect(fd != NULL, "Open dynamic reload conf");
+    fputs("tun-device nat64\n"
+          "ipv4-addr 192.0.2.1\n"
+          "ipv6-addr 2001:db8::1\n"
+          "prefix 64:ff9b::/96\n"
+          "dynamic-pool 192.0.2.128/25\n", fd);
+    fclose(fd);
+
+    expect(config_read(conffile) == 0, "Dynamic reload initial read");
+    expect(config_validate() == 0, "Dynamic reload initial validate");
+    expect(create_cache() == 0, "Create cache for dynamic reload test");
+
+    /* Assign a dynamic lease and link a cached entry with CACHE_F_REP_AGEOUT */
+    struct in6_addr client6;
+    struct in_addr mapped4;
+    expect(inet_pton(AF_INET6, "2001:db8::1234", &client6) == 1, "Parse dynamic client IPv6");
+    expect(map_ip6_to_ip4(&mapped4, &client6, 1) == 0, "Allocate dynamic lease and cache entry");
+    struct map4 *m4 = find_map4(&mapped4);
+    expect(m4 != NULL && m4->type == MAP_TYPE_DYNAMIC_HOST, "Dynamic host in map4_list");
+    struct map_dynamic *dyn = container_of(m4, struct map_dynamic, map4);
+    expect(dyn->cache_entry != NULL, "Dynamic lease linked to cache_entry before reload");
+    dyn->cache_entry->last_use = 4242;
+
+    /* 1. Reload keeping same dynamic-pool: cache flushes & clears d->cache_entry */
+    expect(config_reload(conffile) == 0, "Reload keeping dynamic-pool succeeds");
+    expect(dyn->cache_entry == NULL, "SEC-03: d->cache_entry cleared via report_ageout on reload");
+    expectl(dyn->last_use, 4242, "SEC-03: d->last_use preserved from cache entry");
+    expect(list_empty(&gcfg.cache_active), "Active cache empty after reload");
+
+    /* 2. Reload introducing a static map overlapping the active dynamic lease IPv4 */
+    fd = fopen(conffile, "w");
+    expect(fd != NULL, "Open colliding static map reload conf");
+    char mapped4_str[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &mapped4, mapped4_str, sizeof(mapped4_str));
+    fprintf(fd, "tun-device nat64\n"
+                "ipv4-addr 192.0.2.1\n"
+                "ipv6-addr 2001:db8::1\n"
+                "prefix 64:ff9b::/96\n"
+                "dynamic-pool 192.0.2.128/25\n"
+                "map %s 2001:db8::9999\n", mapped4_str);
+    fclose(fd);
+    expect(config_reload(conffile) == 0, "Reload with colliding static map succeeds");
+    uint32_t mapped_cnt = 99, dormant_cnt = 99, free_cnt = 0;
+    dynamic_get_stats(&mapped_cnt, &dormant_cnt, &free_cnt);
+    expectl(mapped_cnt, 0, "SEC-03: conflicting dynamic lease evicted cleanly");
+
+    /* 3. Allocate again, then reload with a completely different dynamic-pool */
+    expect(map_ip6_to_ip4(&mapped4, &client6, 1) == 0, "Re-allocate lease before pool change");
+    fd = fopen(conffile, "w");
+    expect(fd != NULL, "Open changed dynamic-pool conf");
+    fputs("tun-device nat64\n"
+          "ipv4-addr 192.0.2.1\n"
+          "ipv6-addr 2001:db8::1\n"
+          "prefix 64:ff9b::/96\n"
+          "dynamic-pool 192.0.2.64/26\n", fd);
+    fclose(fd);
+    expect(config_reload(conffile) == 0, "Reload with new dynamic-pool CIDR succeeds");
+    dynamic_get_stats(&mapped_cnt, &dormant_cnt, &free_cnt);
+    expectl(mapped_cnt, 0, "Old dynamic leases freed on pool change");
+    expectl(free_cnt, 63, "New /26 pool initialized");
+
+    unlink(conffile);
+    config_free();
+    pthread_mutex_destroy(&gcfg.cache_mutex);
+    pthread_mutex_destroy(&gcfg.map_mutex);
+}
+
 static void test_ipv6_addr_with_shorter_eam(void) {
     char conffile[] = "/tmp/tayga_unit_shorter_eam.conf";
     FILE *fd;
@@ -1739,6 +1806,7 @@ int main(void) {
     /* Test function for config_validate */
     test_config_validate();
     test_config_reload();
+    test_config_reload_dynamic_pool();
     test_ipv6_addr_with_shorter_eam();
 
     /* Clean up all configuration allocations before exit */

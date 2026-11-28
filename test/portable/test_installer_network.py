@@ -257,7 +257,10 @@ exit 0
         self.log.write_text('')
         self.assertEqual(self.run_controller('up').returncode, 0)
         log = self.log.read_text()
-        self.assertIn('firewall-cmd --zone=trusted --add-interface=clat', log)
+        self.assertIn('firewall-cmd --zone=drop --add-interface=clat', log)
+        self.assertNotIn('--zone=trusted', log)
+        self.assertIn('firewall-cmd --direct --add-rule ipv4 filter INPUT 1 -i clat -j DROP', log)
+        self.assertIn('firewall-cmd --direct --add-rule ipv6 filter INPUT 1 -i clat -j DROP', log)
         self.assertIn('firewall-cmd --direct --add-rule ipv4 mangle FORWARD 0 -o clat', log)
         self.assertIn('firewall-cmd --direct --add-rule ipv4 mangle OUTPUT 0 -o clat', log)
         self.assertIn('firewall-cmd --direct --add-rule ipv6 filter FORWARD 0 -i clat -o eth0 -s 2001:db8::464 -j ACCEPT', log)
@@ -266,8 +269,9 @@ exit 0
         self.assertEqual(self.run_controller('down').returncode, 0)
         down_log = self.log.read_text()
         self.assertIn('firewall-cmd --direct --remove-rule ipv6 filter FORWARD 0 -i eth0 -o clat -d 2001:db8::464', down_log)
+        self.assertIn('firewall-cmd --direct --remove-rule ipv4 filter INPUT 1 -i clat -j DROP', down_log)
         self.assertIn('firewall-cmd --direct --remove-rule ipv4 mangle OUTPUT 0 -o clat', down_log)
-        self.assertIn('firewall-cmd --zone=trusted --remove-interface=clat', down_log)
+        self.assertIn('firewall-cmd --zone=drop --remove-interface=clat', down_log)
 
         # 3. NAT64 mode with active firewalld and fault rollback
         self.config.write_text('tun-device nat64\nprefix 64:ff9b::/96\nipv4-addr 192.168.240.1\nipv6-addr fd64::2\ndynamic-pool 192.168.240.0/20\nofflink-mtu 1400\n# installer-firewall firewalld\n')
@@ -288,13 +292,13 @@ exit 0
         self.assertEqual(self.run_controller('down').returncode, 0)
         down_log = self.log.read_text()
         self.assertIn('firewall-cmd --zone=external --remove-rich-rule=rule family=\'ipv4\' source address=\'192.168.240.0/20\' masquerade', down_log)
-        self.assertIn('firewall-cmd --zone=trusted --remove-interface=nat64', down_log)
+        self.assertIn('firewall-cmd --zone=drop --remove-interface=nat64', down_log)
 
         # 4. Auto-detection selects firewalld when active
         self.config.write_text('tun-device clat\nprefix 64:ff9b::/96\nipv4-addr 192.0.0.2\nipv6-addr 2001:db8::2\nmap 192.0.0.1 2001:db8::464\nofflink-mtu 1400\n')
         self.log.write_text('')
         self.assertEqual(self.run_controller('up').returncode, 0)
-        self.assertIn('firewall-cmd --zone=trusted --add-interface=clat', self.log.read_text())
+        self.assertIn('firewall-cmd --zone=drop --add-interface=clat', self.log.read_text())
         self.assertEqual(self.run_controller('down').returncode, 0)
 
         # 5. Firewalld with NAT66 mode
@@ -472,6 +476,8 @@ esac''',
         self.assertIn('ifconfig tun64 inet 192.0.0.1 192.0.0.2 up', log)
         self.assertIn('pfctl -a tayga_sfx/tun64 -f', log)
         self.assertIn('scrub on tun64 proto tcp all max-mss 1360', log)
+        self.assertIn('pass out on eth0 inet6 from 2001:db8::464 to 64:ff9b::/96 keep state label "tayga_sfx-tun64"', log)
+        self.assertNotIn('pass in quick on eth0 inet6 from any to', log)
         self.assertIn('route add -net 0.0.0.0/1 -interface tun64', log)
         self.assertIn('route add -net 128.0.0.0/1 -interface tun64', log)
         result = subprocess.run(['sh', str(CONTROLLER), 'down', str(config)], env=self.env, capture_output=True, text=True)
@@ -583,6 +589,8 @@ esac''',
         self.assertEqual(res.returncode, 0, res.stderr)
         log = self.log.read_text()
         self.assertIn('nat on eth0 inet6 from { fd64::464, fd64::2 } to 64:ff9b::/96 -> 2001:db8::5', log)
+        self.assertIn('pass out on eth0 inet6 from { fd64::464, fd64::2, 2001:db8::5 } to 64:ff9b::/96 keep state label "tayga_sfx-tun64"', log)
+        self.assertNotIn('pass in quick on eth0 inet6 from any to', log)
         res = subprocess.run(['sh', str(CONTROLLER), 'down', str(nat66_conf)], env=self.env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         down_log = self.log.read_text()
@@ -823,6 +831,39 @@ esac
                                 env={**env, 'PATH': clean_py_path}, capture_output=True, text=True)
         self.assertEqual(res_py.returncode, 0, res_py.stderr)
         self.assertEqual(res_py.stdout.strip(), expected)
+
+    def test_malicious_tun_device_and_unsafe_state_dir_and_undo_are_rejected(self):
+        pwn = self.root / 'pwned'
+        for bad_dev in ('tun0;touch', 'tun0$(id)', 'tun0/../x', 'tun0abc', 'tun12345'):
+            self.config.write_text(
+                f'tun-device {bad_dev}\n# installer-mode clat\n'
+                'prefix 64:ff9b::/96\nipv4-addr 192.0.0.2\nipv6-addr 2001:db8::2\n'
+                'map 192.0.0.1 2001:db8::464\nofflink-mtu 1400\n'
+            )
+            for act in ('up', 'down'):
+                res = self.run_controller(act)
+                self.assertNotEqual(res.returncode, 0, (bad_dev, act))
+            self.assertFalse(pwn.exists())
+
+        # Group-writable state directory must be rejected.
+        self.config.write_text(
+            'tun-device clat\nprefix 64:ff9b::/96\nipv4-addr 192.0.0.2\n'
+            'ipv6-addr 2001:db8::2\nmap 192.0.0.1 2001:db8::464\nofflink-mtu 1400\n'
+        )
+        unsafe_state = self.root / 'unsafe_state'
+        unsafe_state.mkdir(mode=0o775)
+        os.chmod(unsafe_state, 0o775)
+        res = self.run_controller('down', TAYGA_NET_STATE=str(unsafe_state))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('writable', res.stderr)
+
+        # Tampered undo journal must not invoke a shell.
+        self.state.mkdir(exist_ok=True)
+        os.chmod(self.state, 0o700)
+        (self.state / 'clat.undo').write_text(f'touch {pwn}\n')
+        res = self.run_controller('down')
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(pwn.exists())
 
 
 if __name__ == '__main__':

@@ -126,7 +126,7 @@ if [ "$pref64" = auto ] || [ "$pref64" = public ]; then
         if [ -n "$ra_if" ] && pref64=$("$helper" -i "$ra_if" -t 3 --ra-only 2>/dev/null) && [ -n "$pref64" ]; then
             pref64_source=rfc8781
         else
-            pref64=$("$helper" 2>/dev/null || "$helper" -p) || fail 'PREF64 discovery failed (RFC 8781 and RFC 7050); specify --pref64 explicitly'
+            pref64=$("$helper" 2>/dev/null) || fail 'PREF64 discovery failed (RFC 8781 and RFC 7050); specify --pref64 explicitly or --pref64=public'
         fi
     fi
     [ "$pref64_source" != manual ] || pref64_source=rfc7050

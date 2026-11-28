@@ -333,6 +333,9 @@ struct dynamic_pool {
 	struct list_head dormant_list; /* list of struct map_dynamic */
 	struct list_head free_list;    /* list of struct free_addr */
 	struct free_addr free_head;
+	uint32_t free_count;
+	int scan_exhausted;
+	time_t last_exhaust_log;
 };
 
 /// IP Cache entry
@@ -367,6 +370,7 @@ enum {
 	CACHE_F_SEEN_6TO4	= (1<<1),
 	CACHE_F_GEN_IDENT	= (1<<2),
 	CACHE_F_REP_AGEOUT	= (1<<3),
+	CACHE_F_RFC6052		= (1<<4),
 };
 
 #define WORKER_CPU_MAX 64
@@ -441,6 +445,7 @@ struct config {
 	int wkpf_strict;
 	uint32_t icmp_rate_limit;	/* originated ICMP errors/s; 0 = default (1000), UINT32_MAX = unlimited */
 	int log_opts;
+	int debug_log;
 	enum flow_label_mode flow_label_mode;
 	enum udp_cksum_mode udp_cksum_mode;	
 	enum {
@@ -568,6 +573,7 @@ int map_ip4_to_ip6(struct in6_addr *addr6, const struct in_addr *addr4);
 int map_ip6_to_ip4(struct in_addr *addr4, const struct in6_addr *addr6, int dyn_alloc);
 int map_ip6_to_ip4_hairpin(struct in_addr *addr4, const struct in6_addr *addr6);
 void addrmap_maint(void);
+void addrmap_flush_cache_locked(void);
 int addrmap_reload(void);
 
 /* conffile.c */
@@ -581,7 +587,9 @@ int config_reload(const char *conffile);
 struct map6 *assign_dynamic(const struct in6_addr *addr6);
 void load_dynamic(struct dynamic_pool *pool);
 void dynamic_maint(struct dynamic_pool *pool, int shutdown);
-void dynamic_get_stats(const struct dynamic_pool *pool, uint32_t *mapped, uint32_t *dormant, uint32_t *free_addrs);
+void dynamic_get_stats(uint32_t *mapped, uint32_t *dormant, uint32_t *free_addrs);
+void dynamic_evict_lease(struct dynamic_pool *pool, struct map_dynamic *d);
+void dynamic_free_pool(struct dynamic_pool *pool);
 
 /* nat64.c */
 void handle_ip4(struct pkt *p);
@@ -650,6 +658,7 @@ ssize_t tun_writev_vnet(int tun_fd, const struct virtio_net_hdr_raw *vhdr, const
 
 /* stats_exporter.c */
 void telemetry_prepare_dir(const char *status_path); /* call before chroot() */
+void telemetry_close_dirs(void);
 void telemetry_start(const char *status_path, int interval_sec);
 void telemetry_stop(void);
 void telemetry_trigger(void);

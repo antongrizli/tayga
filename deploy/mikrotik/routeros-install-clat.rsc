@@ -44,9 +44,13 @@
 :global UseRegistry
 :global RemoteImage
 :global RegistryUrl
+:global AllowRemoteScriptFetch
 
 :local useRegistry false
 :if ($UseRegistry = true) do={ :set useRegistry true }
+
+:local allowRemoteScriptFetch false
+:if ($AllowRemoteScriptFetch = true) do={ :set allowRemoteScriptFetch true }
 
 :local remoteImage "ghcr.io/antongrizli/tayga-clat:v0.9.14"
 :if ([:len $RemoteImage] > 0) do={ :set remoteImage $RemoteImage }
@@ -82,11 +86,18 @@
 }
 
 :if ([:len [/file/find where name=$preflightToRun]] = 0) do={
-    :put "--> Fetching preflight audit script..."
-    :do {
-        /tool/fetch url="https://github.com/antongrizli/tayga/releases/download/v0.9.14/routeros-preflight.rsc" dst-path="routeros-preflight.rsc"
-        :log info "[tayga-installer] Downloaded preflight script to routeros-preflight.rsc"
-    } on-error={}
+    :if ($allowRemoteScriptFetch = true) do={
+        :put "--> Fetching preflight audit script (with TLS certificate verification)..."
+        :do {
+            /tool/fetch url="https://github.com/antongrizli/tayga/releases/download/v0.9.14/routeros-preflight.rsc" dst-path="routeros-preflight.rsc" check-certificate=yes
+            :log info "[tayga-installer] Downloaded preflight script to routeros-preflight.rsc"
+        } on-error={
+            :put " [WARN] Failed to fetch preflight script with certificate verification."
+            :log warn "[tayga-installer] Failed to fetch preflight script (check-certificate=yes)."
+        }
+    } else={
+        :put " [WARN] Preflight script not found locally; skipping unverified remote fetch (set :global AllowRemoteScriptFetch true and import CA certs to allow verified remote fetch)."
+    }
 }
 
 :if ([:len [/file/find where name=$preflightToRun]] > 0) do={
@@ -461,11 +472,22 @@
 }
 
 :if ([:len [/file/find where name=$controllerToRun]] = 0) do={
-    :put "--> Fetching controller script..."
-    :do {
-        /tool/fetch url="https://github.com/antongrizli/tayga/releases/download/v0.9.14/routeros-controller.rsc" dst-path="routeros-controller.rsc"
-        :log info "[tayga-installer] Downloaded controller script to routeros-controller.rsc"
-    } on-error={}
+    :if ($allowRemoteScriptFetch = true) do={
+        :put "--> Fetching controller script (with TLS certificate verification)..."
+        :do {
+            /tool/fetch url="https://github.com/antongrizli/tayga/releases/download/v0.9.14/routeros-controller.rsc" dst-path="routeros-controller.rsc" check-certificate=yes
+            :log info "[tayga-installer] Downloaded controller script to routeros-controller.rsc"
+        } on-error={
+            :put " [FAIL] Failed to download routeros-controller.rsc with TLS certificate verification."
+            :error "Aborted: verified controller script download failed"
+        }
+    }
+}
+
+:if ([:len [/file/find where name=$controllerToRun]] = 0) do={
+    :put (" [FAIL] Required controller script '" . $controllerToRun . "' not found on local storage.")
+    :put " Upload verified routeros-controller.rsc from the signed release bundle (or import router CA + set :global AllowRemoteScriptFetch true)."
+    :error "Aborted: missing verified controller script"
 }
 
 :put (" [PASS] Controller script " . $controllerToRun . " ready.")

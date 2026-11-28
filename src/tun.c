@@ -665,6 +665,20 @@ int tun_setup(int do_mktun, int do_rmtun)
 	fd = -1;
 	memset(&ifr, 0, sizeof(ifr));
 	if (ioctl(gcfg.tun_fd, TUNGETIFF, &ifr) < 0) goto setup_fail;
+	/* Restrict non-persistent multi-queue TUN ownership so unprivileged
+	 * local users cannot attach additional queues to read/inject traffic. */
+	if (!do_mktun && !do_rmtun && !(ifr.ifr_flags & IFF_PERSIST)) {
+		if (ioctl(gcfg.tun_fd, TUNSETOWNER, (long)geteuid()) < 0) {
+			slog(LOG_CRIT, "Unable to set owner on %s, aborting: %s\n",
+					gcfg.tundev, strerror(errno));
+			goto setup_fail;
+		}
+		if (ioctl(gcfg.tun_fd, TUNSETGROUP, (long)getegid()) < 0) {
+			slog(LOG_CRIT, "Unable to set group on %s, aborting: %s\n",
+					gcfg.tundev, strerror(errno));
+			goto setup_fail;
+		}
+	}
 	#ifdef TAYGA_EXPERIMENTAL_NAPI
 	if (!do_rmtun && tun_verify_napi(gcfg.tun_fd, -1) < 0) goto setup_fail;
 #endif
@@ -1013,12 +1027,18 @@ int tun_setup(int do_mktun, int do_rmtun)
 	}
 
 	if (do_rename) {
+		const char *devname = fdevname(gcfg.tun_fd);
+		if (!devname || strlen(devname) >= sizeof(ifr.ifr_name)) {
+			slog(LOG_CRIT, "Unable to determine tun device name, aborting\n");
+			close(fd);
+			return ERROR_REJECT;
+		}
 		memset(&ifr, 0, sizeof(ifr));
-		strcpy(ifr.ifr_name, fdevname(gcfg.tun_fd));
+		snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", devname);
 		ifr.ifr_data = gcfg.tundev;
 		if (ioctl(fd, SIOCSIFNAME, &ifr) < 0) {
 			slog(LOG_CRIT, "Unable to rename interface %s to %s, aborting: %s\n",
-					fdevname(gcfg.tun_fd), gcfg.tundev,
+					devname, gcfg.tundev,
 					strerror(errno));
 			close(fd);
 			return ERROR_REJECT;
@@ -1026,7 +1046,7 @@ int tun_setup(int do_mktun, int do_rmtun)
 	}
 
 	memset(&ifr, 0, sizeof(ifr));
-	strcpy(ifr.ifr_name, gcfg.tundev);
+	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", gcfg.tundev);
 	if (ioctl(fd, SIOCGIFMTU, &ifr) < 0) {
 		slog(LOG_CRIT, "Unable to query MTU, aborting: %s\n",
 				strerror(errno));

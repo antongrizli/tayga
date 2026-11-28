@@ -47,6 +47,43 @@ static _Atomic bool g_tun_io_failure = false;
 static uint8_t *worker_buffers[MAX_WORKERS];
 static atomic_int worker_start_gate = 0;
 static atomic_int workers_ready = 0;
+static atomic_bool reload_requested = false;
+static pthread_mutex_t reload_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t reload_cond = PTHREAD_COND_INITIALIZER;
+static int reload_active_workers;
+static int reload_parked_workers;
+
+/* Workers acknowledge only between complete packet-processing iterations.
+ * Static lookups can stay lock-free while reload has exclusive access. */
+static void pause_workers_for_reload(void)
+{
+	pthread_mutex_lock(&reload_mutex);
+	atomic_store_explicit(&reload_requested, true, memory_order_release);
+	for (int i = 0; i < grt.created_workers; i++)
+		pthread_kill(gcfg.threads[i], SIGURG);
+	while (reload_parked_workers != reload_active_workers)
+		pthread_cond_wait(&reload_cond, &reload_mutex);
+}
+
+static void resume_workers_after_reload(void)
+{
+	atomic_store_explicit(&reload_requested, false, memory_order_release);
+	pthread_cond_broadcast(&reload_cond);
+	pthread_mutex_unlock(&reload_mutex);
+}
+
+static void worker_check_reload(void)
+{
+	if (!atomic_load_explicit(&reload_requested, memory_order_acquire))
+		return;
+	pthread_mutex_lock(&reload_mutex);
+	reload_parked_workers++;
+	pthread_cond_broadcast(&reload_cond);
+	while (atomic_load_explicit(&reload_requested, memory_order_relaxed))
+		pthread_cond_wait(&reload_cond, &reload_mutex);
+	reload_parked_workers--;
+	pthread_mutex_unlock(&reload_mutex);
+}
 #endif
 
 static void tun_io_fail(const char *where, int error)
@@ -217,7 +254,17 @@ static void signal_read(void)
 		/* If we got SIGHUP, then reload configuration */
 		if (sig == SIGHUP) {
 			slog(LOG_INFO, "Received SIGHUP, reloading configuration\n");
-			if (grt.conffile && config_reload(grt.conffile) == ERROR_NONE) {
+			int reload_result = ERROR_REJECT;
+			if (grt.conffile) {
+#ifdef __linux__
+				pause_workers_for_reload();
+#endif
+				reload_result = config_reload(grt.conffile);
+#ifdef __linux__
+				resume_workers_after_reload();
+#endif
+			}
+			if (reload_result == ERROR_NONE) {
 				slog(LOG_INFO, "Configuration reloaded successfully\n");
 				if (gcfg.dynamic_pool)
 					dynamic_maint(gcfg.dynamic_pool, 1);
@@ -383,11 +430,15 @@ static void * worker(void * arg)
 			}
 		}
 	}
+	pthread_mutex_lock(&reload_mutex);
+	reload_active_workers++;
+	pthread_mutex_unlock(&reload_mutex);
 	atomic_fetch_add_explicit(&workers_ready, 1, memory_order_release);
 	int gate;
 	while (!(gate = atomic_load_explicit(&worker_start_gate, memory_order_acquire)))
 		usleep(1000);
-	if (gate < 0) { stats_thread_exit(); return NULL; }
+	if (gate < 0)
+		goto unregister_worker;
 
 	if(gcfg.async_tun)async_tun_select(idx);
 	/* Enter worker loop */
@@ -403,6 +454,7 @@ static void * worker(void * arg)
 	clock_gettime(CLOCK_MONOTONIC, &last_flush);
 	unsigned direct_burst = 0;
 	while (!atomic_load_explicit(&g_shutdown, memory_order_relaxed)) {
+		worker_check_reload();
 		if (atomic_load_explicit(&g_tun_tx_fatal, memory_order_relaxed)) {
 			tun_io_fail("fatal TUN transmit failure", EIO); break;
 		}
@@ -467,8 +519,13 @@ static void * worker(void * arg)
 	}
 	if(gcfg.async_tun && async_tun_finish()<0)tun_io_fail("async drain failed",EIO);
 	stats_flush_worker();
-	stats_thread_exit();
 	atomic_fetch_sub_explicit(&g_workers_running, 1, memory_order_release);
+unregister_worker:
+	stats_thread_exit();
+	pthread_mutex_lock(&reload_mutex);
+	reload_active_workers--;
+	pthread_cond_broadcast(&reload_cond);
+	pthread_mutex_unlock(&reload_mutex);
 	return NULL;
 }
 #endif //__linux__
@@ -604,6 +661,7 @@ static void parse_cli_args(int argc, char **argv, struct startup_opts *opts)
 			opts->conffile = optarg;
 			break;
 		case 'd':
+			gcfg.debug_log = 1;
 			gcfg.log_out = LOG_TO_STDOUT;
 			opts->detach = 0;
 			break;
@@ -716,7 +774,7 @@ static int setup_data_dir(const struct startup_opts *opts)
 					strerror(errno));
 			return -1;
 		}
-		if (mkdir(gcfg.data_dir, 0777) < 0) {
+		if (mkdir(gcfg.data_dir, 0700) < 0) {
 			slog(LOG_CRIT, "Error: unable to create %s, aborting: "
 					"%s\n", gcfg.data_dir,
 					strerror(errno));
@@ -743,11 +801,17 @@ static void daemonize_and_write_pid(const struct startup_opts *opts)
 	char pidbuf[32];
 
 	if (opts->pidfile) {
-		grt.pidfd = open(opts->pidfile, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		struct stat st;
+		grt.pidfd = open(opts->pidfile, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
 		if (grt.pidfd < 0) {
 			slog(LOG_CRIT, "Error, unable to open %s for "
 					"writing: %s\n", opts->pidfile,
 					strerror(errno));
+			exit(1);
+		}
+		if (fstat(grt.pidfd, &st) < 0 || !S_ISREG(st.st_mode)) {
+			slog(LOG_CRIT, "Error, %s is not a regular file\n", opts->pidfile);
+			close(grt.pidfd);
 			exit(1);
 		}
 	}
@@ -831,16 +895,58 @@ static void resolve_worker_count(void)
 		die("Experimental io_uring supports at most 8 workers");
 }
 
+static int path_has_dotdot(const char *p)
+{
+	while (*p) {
+		while (*p == '/') p++;
+		if (!*p) break;
+		const char *end = strchr(p, '/');
+		size_t len = end ? (size_t)(end - p) : strlen(p);
+		if (len == 2 && p[0] == '.' && p[1] == '.')
+			return 1;
+		if (!end) break;
+		p = end + 1;
+	}
+	return 0;
+}
+
+static void confine_chroot_path(char *path, size_t sz, const char *root, const char *what)
+{
+	if (!path || !path[0])
+		return;
+	size_t rlen = strlen(root);
+	while (rlen > 1 && root[rlen - 1] == '/')
+		rlen--;
+	if (!path_has_dotdot(path) &&
+	    ((rlen == 1 && root[0] == '/') ||
+	     (!strncmp(path, root, rlen) && path[rlen] == '/'))) {
+		const char *rel = (rlen == 1) ? path : path + rlen;
+		if (strlen(rel) < sz) {
+			memmove(path, rel, strlen(rel) + 1);
+			return;
+		}
+	}
+	slog(LOG_WARNING, "%s %s is outside chroot data-dir %s and is disabled under --chroot\n",
+			what, path, root);
+	path[0] = '\0';
+}
+
 static int drop_privileges(const struct startup_opts *opts)
 {
 	/* Confine and drop privileges BEFORE any thread exists: an error here
 	 * can then abort cleanly, and no thread can retain extra credentials. */
-	if (opts->do_chroot)
-		telemetry_prepare_dir(gcfg.status_path);
 	if (opts->do_chroot) {
-		if (chroot(gcfg.data_dir) < 0) {
+		char root[512];
+		if (!realpath(gcfg.data_dir, root))
+			snprintf(root, sizeof(root), "%s", gcfg.data_dir);
+		/* Never retain open directory FDs pointing outside the chroot. */
+		telemetry_close_dirs();
+		confine_chroot_path(gcfg.status_path, sizeof(gcfg.status_path), root, "status-file");
+		confine_chroot_path(gcfg.metrics_path, sizeof(gcfg.metrics_path), root, "metrics-file");
+		confine_chroot_path(gcfg.clat_info_path, sizeof(gcfg.clat_info_path), root, "clat-info");
+		if (chroot(root) < 0) {
 			slog(LOG_CRIT, "Unable to chroot to %s: %s\n",
-					gcfg.data_dir, strerror(errno));
+					root, strerror(errno));
 			return -1;
 		}
 		if (chdir("/")) {
@@ -852,16 +958,17 @@ static int drop_privileges(const struct startup_opts *opts)
 	if (opts->gr || opts->pw) {
 		gid_t target_gid = opts->gr ? opts->gr->gr_gid : opts->pw->pw_gid;
 		if (setgroups(1, &target_gid) < 0 ||
-		    setregid(target_gid, target_gid) < 0) {
+		    setresgid(target_gid, target_gid, target_gid) < 0) {
 			slog(LOG_CRIT, "Error: cannot set gid to %d: %s\n",
 					target_gid, strerror(errno));
 			return -1;
 		}
 	}
 	if (opts->pw) {
-		if (setreuid(opts->pw->pw_uid, opts->pw->pw_uid) < 0) {
+		uid_t target_uid = opts->pw->pw_uid;
+		if (setresuid(target_uid, target_uid, target_uid) < 0) {
 			slog(LOG_CRIT, "Error: cannot set uid to %d: %s\n",
-					opts->pw->pw_uid, strerror(errno));
+					target_uid, strerror(errno));
 			return -1;
 		}
 	}
@@ -1019,8 +1126,6 @@ int main(int argc, char **argv)
 	init_random_seed();
 	resolve_worker_count();
 
-	if (gcfg.data_dir[0] && gcfg.dynamic_pool)
-		load_dynamic(gcfg.dynamic_pool);
 	if (gcfg.cache_size && create_cache())
 		return 1;
 
@@ -1055,6 +1160,9 @@ int main(int argc, char **argv)
 
 	if (drop_privileges(&opts) < 0)
 		goto startup_failed;
+
+	if (gcfg.data_dir[0] && gcfg.dynamic_pool)
+		load_dynamic(gcfg.dynamic_pool);
 
 #ifdef __linux__
 	for (int i = 0; i < gcfg.workers; i++) {

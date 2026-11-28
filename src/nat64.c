@@ -106,12 +106,12 @@ void log_pkt4(int err, struct pkt *p, const char *msg)
 	ret = inet_ntop(AF_INET,&p->ip4->src,saddr,sizeof(saddr));
 	if(!ret) {
 		/* ntop got an error */
-		sprintf(saddr,"ERROR:%d",errno);
+		snprintf(saddr, sizeof(saddr), "ERROR:%d", errno);
 	}
 	ret = inet_ntop(AF_INET,&p->ip4->dest,daddr,sizeof(daddr));
 	if(!ret) {
 		/* ntop got an error */
-		sprintf(daddr,"ERROR:%d",errno);
+		snprintf(daddr, sizeof(daddr), "ERROR:%d", errno);
 	}
 	/* Build final string */
 	int sev = LOG_INFO;
@@ -141,12 +141,12 @@ void log_pkt6(int err, struct pkt *p, const char *msg)
 	const char * ret = inet_ntop(AF_INET6,&p->ip6->src,saddr,sizeof(saddr));
 	if(!ret) {
 		/* ntop got an error */
-		sprintf(saddr,"ERROR:%d",errno);
+		snprintf(saddr, sizeof(saddr), "ERROR:%d", errno);
 	}
 	ret = inet_ntop(AF_INET6,&p->ip6->dest,daddr,sizeof(daddr));
 	if(!ret) {
 		/* ntop got an error */
-		sprintf(daddr,"ERROR:%d",errno);
+		snprintf(daddr, sizeof(daddr), "ERROR:%d", errno);
 	}
 	/* Build final string */
 	int sev = LOG_INFO;
@@ -470,6 +470,10 @@ int xlate_payload_4to6(struct pkt *p, struct ip6 *ip6, int em)
 	switch (p->data_proto) {
 	/* ICMPv4 */
 	case 1:
+		if (p->has_vhdr && (p->vhdr.flags & VIRTIO_NET_HDR_F_NEEDS_CSUM)) {
+			log_pkt4(LOG_OPT_DROP, p, "ICMP packet with NEEDS_CSUM rejected");
+			return ERROR_DROP;
+		}
 		cksum = ip6_checksum(ip6, htons(p->ip4->length) -
 						p->header_len, 58);
 		cksum = ones_add(p->icmp->cksum, cksum);
@@ -701,8 +705,11 @@ static void xlate_4to6_data(struct pkt *p)
 #endif
 	} else {
 		/* If packet had NEEDS_CSUM, complete it before fragmenting */
-		if (p->has_vhdr && (p->vhdr.flags & VIRTIO_NET_HDR_F_NEEDS_CSUM)) {
+		if (p->has_vhdr && (p->vhdr.flags & VIRTIO_NET_HDR_F_NEEDS_CSUM) &&
+		    (p->data_proto == IPPROTO_UDP || p->data_proto == IPPROTO_TCP)) {
 			uint32_t csum_off = (p->data_proto == IPPROTO_UDP ? 6 : 16);
+			if (p->data_len < csum_off + 2)
+				return;
 			put_u16(p->data + csum_off, 0); /* Remove the pseudoheader seed before a full checksum. */
 			uint16_t ck = ones_add(ip_checksum(p->data, p->data_len),
 			                       ip6_checksum(&header.ip6, p->data_len, p->data_proto));
@@ -1327,6 +1334,10 @@ int xlate_payload_6to4(struct pkt *p, struct ip4 *ip4, int em)
 	switch (p->data_proto) {
 	/* ICMPv6 */
 	case 58:
+		if (p->has_vhdr && (p->vhdr.flags & VIRTIO_NET_HDR_F_NEEDS_CSUM)) {
+			log_pkt6(LOG_OPT_DROP, p, "ICMPv6 packet with NEEDS_CSUM rejected");
+			return ERROR_DROP;
+		}
 		cksum = ~ip6_checksum(p->ip6, htons(p->ip6->payload_length) -
 							p->header_len, 58);
 		cksum = ones_add(p->icmp->cksum, cksum);
@@ -1562,6 +1573,13 @@ static void xlate_6to4_data(struct pkt *p)
 		return;
 	}
 
+	if (sizeof(struct ip6) + p->data_len > gcfg.mtu) {
+		stats_drop(p->data_len);
+		log_pkt6(LOG_OPT_ICMP,p,"Packet Too Big");
+		host_send_icmp6_error(2, 0, gcfg.mtu, p);
+		return;
+	}
+
 	ret = map_ip6_to_ip4(&header.ip4.src, &p->ip6->src, 1);
 	if (ret == ERROR_REJECT) {
 		stats_drop(p->data_len);
@@ -1573,13 +1591,6 @@ static void xlate_6to4_data(struct pkt *p)
 		/* Drop packet */
 		stats_drop(p->data_len);
 		log_pkt6(LOG_OPT_DROP,p,"Failed to map src addr");
-		return;
-	}
-
-	if (sizeof(struct ip6) + p->data_len > gcfg.mtu) {
-		stats_drop(p->data_len);
-		log_pkt6(LOG_OPT_ICMP,p,"Packet Too Big");
-		host_send_icmp6_error(2, 0, gcfg.mtu, p);
 		return;
 	}
 

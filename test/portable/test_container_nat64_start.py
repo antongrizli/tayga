@@ -76,6 +76,67 @@ class Nat64StartConfigTests(unittest.TestCase):
         proc, _ = self.run_script(TAYGA_OFFLOAD='bogus')
         self.assertEqual(proc.returncode, 64)
 
+    def test_wkpf_strict_defaults_true_and_rejects_injection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            bin_dir = tmp / 'bin'
+            bin_dir.mkdir()
+            (bin_dir / 'unbound-checkconf').write_text(f'#!/bin/sh\nexit {STOP}\n')
+            (bin_dir / 'unbound-checkconf').chmod(0o755)
+            runtime = tmp / 'run'
+            runtime.mkdir()
+            env = {
+                'PATH': f'{bin_dir}:/usr/bin:/bin',
+                'TAYGA_RUNTIME_DIR': str(runtime),
+                'TAYGA_DATA_DIR': str(tmp / 'data'),
+                'DNS64_DNSSEC': 'off',
+            }
+            proc = subprocess.run(['/bin/sh', str(SCRIPT)], env=env, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, STOP, proc.stderr)
+            self.assertIn('wkpf-strict true', (runtime / 'tayga.conf').read_text())
+
+        for key, bad in (
+            ('TAYGA_WKPF_STRICT', 'false\ndata-dir /tmp/evil'),
+            ('TAYGA_ADDR4', '192.168.240.1\nwkpf-strict false'),
+            ('TAYGA_ADDR6', 'fc68::2;rm -rf /'),
+            ('TAYGA_PREF64', '64:ff9b::/96\nmap 1.2.3.4 fc68::9'),
+            ('TAYGA_POOL4', '192.168.240.0/20\nfoo bar'),
+            ('TAYGA_DATA_DIR', '/var/lib/tayga\nmap-file /etc/passwd'),
+        ):
+            proc, _ = self.run_script(**{key: bad})
+            self.assertEqual(proc.returncode, 64, (key, bad, proc.stderr))
+
+
+class ClatStartConfigTests(unittest.TestCase):
+    def test_clat_start_rejects_config_and_json_injection(self):
+        clat_script = Path(__file__).resolve().parents[2] / 'container/rootfs/usr/local/sbin/clat-start.sh'
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            bin_dir = tmp / 'bin'
+            bin_dir.mkdir()
+            (bin_dir / 'ip').write_text('#!/bin/sh\necho "dev eth0"; exit 0\n')
+            (bin_dir / 'ip').chmod(0o755)
+            runtime = tmp / 'run'
+            runtime.mkdir()
+            base = {
+                'PATH': f'{bin_dir}:/usr/bin:/bin',
+                'TAYGA_RUNTIME_DIR': str(runtime),
+                'PREF64': '64:ff9b::/96',
+            }
+            for key, bad in (
+                ('CLAT_V4_CLIENT', '192.0.0.1\nwkpf-strict false'),
+                ('CLAT_V6_CLIENT', 'fd9b::1" ; echo'),
+                ('ROUTER4', '172.31.64.1", "evil": "1'),
+                ('CLAT_WORKER_AFFINITY', '0,1\nrm -rf /'),
+                ('PREF64', '64:ff9b::/96\nfoo'),
+                ('ALLOW_PUBLIC_NAT64_FALLBACK', 'yes'),
+            ):
+                env = {**base, key: bad}
+                proc = subprocess.run(['/bin/sh', str(clat_script)], env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 64, (key, bad, proc.stderr))
+                self.assertFalse((runtime / 'clat.conf').exists())
+                self.assertFalse((runtime / 'clat-info.json').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

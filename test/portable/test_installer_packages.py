@@ -587,6 +587,31 @@ exit 0
         self.assertEqual((journal / 'status').read_text().strip(), 'recovery-failed')
         self.assertFalse((self.state / 'operation.lock').exists())
 
+    def test_apk_rollback_does_not_force_allow_untrusted_by_default(self):
+        apk_log = self.root / 'apk.log'
+        (self.bin / 'apk').write_text(
+            '#!/bin/sh\necho "$*" >> "' + str(apk_log) + '"\n'
+            'case "$*" in *--print-arch*) echo "x86_64" ;; "info -v") echo "tayga-managed-0.9.14-1" ;; esac\nexit 0\n'
+        )
+        (self.bin / 'apk').chmod(0o755)
+        journal = self.setup_recovery_journal(init_type='none', kind='apk')
+        (journal / 'allow_untrusted').write_text('no\n')
+        self.seal_journal(journal)
+        res = subprocess.run(['sh', str(self.upgrader), 'recover'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn('--allow-untrusted', apk_log.read_text())
+
+    def test_invalid_active_profile_is_rejected(self):
+        (self.state / 'current').write_text('../../etc/passwd\n')
+        res = subprocess.run(['sh', str(self.upgrader), 'apply', str(self.pkg)], env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('Invalid active profile', res.stderr)
+
+        journal = self.setup_recovery_journal(active_profile='../../evil')
+        res = subprocess.run(['sh', str(self.upgrader), 'recover'], env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('Invalid active profile', res.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

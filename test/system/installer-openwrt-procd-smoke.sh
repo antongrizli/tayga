@@ -700,7 +700,7 @@ EOF
             if ubus call network.interface.tayga_testwan status | jsonfilter -e '@.up' | grep -qx true; then break; fi
             sleep 1
         done
-        echo '10.0.3.2 v4gw.nat64.internal v4gw.nat64.internal.lan' > /tmp/tayga-dns64.hosts
+        echo '10.0.3.2 v4gw.nat64.internal v4gw.nat64.internal.lan' > /etc/tayga-managed/dns64.hosts
         sh /usr/libexec/tayga/configure.sh --mode=nat64 --pref64=fd64:100::/96 \
             --tayga-ipv6=fd64::2 --tun-ipv6=fd64::1 --dns64=yes --dns64-upstream=127.0.0.1@5399 \
             --offload=off --workers=0 --output=/etc/tayga/managed-nat64.conf
@@ -882,7 +882,7 @@ EOF
         kill "$echo_pid" 2>/dev/null || :
         wait "$echo_pid" 2>/dev/null || :
         ip -6 route del fd64:100::/96 dev twan0 metric 128 2>/dev/null || :
-        rm -f /tmp/tayga-dns64.hosts
+        rm -f /etc/tayga-managed/dns64.hosts
         if [ -f /usr/libexec/tayga/package-upgrade-api ]; then package_remove tayga-managed-openwrt-upgrade; fi
         package_remove tayga-managed-openwrt-network
         stopped

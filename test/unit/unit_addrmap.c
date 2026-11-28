@@ -203,9 +203,12 @@ static void test_dynamic_load_and_stats(void)
     /* NULL and missing dynamic.map paths */
     load_dynamic(NULL);
     uint32_t mapped = 99, dormant = 99, free_addrs = 99;
-    dynamic_get_stats(NULL, &mapped, &dormant, &free_addrs);
+    struct dynamic_pool *pool = gcfg.dynamic_pool;
+    gcfg.dynamic_pool = NULL;
+    dynamic_get_stats(&mapped, &dormant, &free_addrs);
     assert(mapped == 0 && dormant == 0 && free_addrs == 0);
-    dynamic_get_stats(gcfg.dynamic_pool, NULL, NULL, NULL);
+    gcfg.dynamic_pool = pool;
+    dynamic_get_stats(NULL, NULL, NULL);
 
     FILE *stale = fopen("dynamic.map.abc123", "w"); assert(stale); assert(fclose(stale) == 0);
     load_dynamic(gcfg.dynamic_pool);
@@ -239,7 +242,7 @@ static void test_dynamic_load_and_stats(void)
     load_dynamic(gcfg.dynamic_pool);
     assert(access("dynamic.map.xyz789", F_OK) != 0);
 
-    dynamic_get_stats(gcfg.dynamic_pool, &mapped, &dormant, &free_addrs);
+    dynamic_get_stats(&mapped, &dormant, &free_addrs);
     assert(mapped == 0 && dormant == 2 && free_addrs == 253);
 
     /* Activate one dormant entry and verify stats reflect mapped vs dormant split */
@@ -249,8 +252,33 @@ static void test_dynamic_load_and_stats(void)
     assert(inet_pton(AF_INET, "198.18.0.20", &exp4) == 1);
     assert(map_ip6_to_ip4(&out4, &c20, 1) == 0);
     assert(out4.s_addr == exp4.s_addr);
-    dynamic_get_stats(gcfg.dynamic_pool, &mapped, &dormant, &free_addrs);
+    dynamic_get_stats(&mapped, &dormant, &free_addrs);
     assert(mapped == 1 && dormant == 1 && free_addrs == 253);
+
+    /* F11: In stateful NAT64 mode, IPv6 sources inside RFC 6052 prefix are
+     * rejected for dyn_alloc=1 even after destination lookup populates caches. */
+    struct in6_addr spoof6;
+    struct in_addr spoof4;
+    assert(inet_pton(AF_INET6, "fd64::c633:6407", &spoof6) == 1);
+    assert(map_ip6_to_ip4(&spoof4, &spoof6, 0) == 0); /* populates hash + front cache */
+    assert(map_ip6_to_ip4(&spoof4, &spoof6, 1) == ERROR_DROP);
+    assert(map_ip6_to_ip4(&spoof4, &spoof6, 1) == ERROR_DROP);
+
+    /* F12: Refuse symlink and FIFO dynamic.map without blocking */
+    assert(unlink("dynamic.map") == 0);
+    FILE *real_target = fopen("real_target.map", "w"); assert(real_target);
+    fprintf(real_target, "198.18.0.55 2001:db8:5::55 %ld\n", (long)(wall - 10));
+    assert(fclose(real_target) == 0);
+    assert(symlink("real_target.map", "dynamic.map") == 0);
+    load_dynamic(gcfg.dynamic_pool);
+    dynamic_get_stats(&mapped, &dormant, &free_addrs);
+    assert(mapped == 1 && dormant == 1);
+    assert(unlink("dynamic.map") == 0);
+    assert(unlink("real_target.map") == 0);
+    assert(mkfifo("dynamic.map", 0600) == 0);
+    load_dynamic(gcfg.dynamic_pool);
+    dynamic_get_stats(&mapped, &dormant, &free_addrs);
+    assert(mapped == 1 && dormant == 1);
 
     struct list_head *entry, *next;
     list_for_each_safe(entry, next, &gcfg.dynamic_pool->mapped_list) {

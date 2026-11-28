@@ -14,22 +14,182 @@ dev=$(get tun-device)
 mode=$(awk '$1=="#" && $2=="installer-mode" {print $3}' "$config")
 if [ -z "$mode" ]; then mode=$dev; fi
 case "$mode" in clat|nat64|siit) ;; *) fail 'Expected an installer-generated profile' ;; esac
-case "$dev" in clat|nat64|siit|tun[0-9]*) ;; *) fail 'Expected an installer-generated tun-device' ;; esac
+case "$dev" in
+    clat|nat64|siit) ;;
+    tun[0-9]*)
+        case "${dev#tun}" in ''|*[!0-9]*|?????*) fail 'Expected an installer-generated tun-device' ;; esac
+        ;;
+    *) fail 'Expected an installer-generated tun-device' ;;
+esac
 state=${TAYGA_NET_STATE:-/run/tayga-installer}
 case "$state" in /*) ;; *) fail 'State directory must be absolute' ;; esac
 umask 077
 mkdir -p "$state"
-[ ! -L "$state" ] || fail 'State directory must not be a symlink'
+[ -d "$state" ] && [ ! -L "$state" ] || fail 'State directory must not be a symlink'
+[ -O "$state" ] || fail 'State directory must be owned by root'
+case "$(ls -ld "$state" | awk '{print substr($1,1,1) substr($1,6,1) substr($1,9,1)}')" in
+    d--) ;;
+    *) fail 'State directory must not be group- or world-writable' ;;
+esac
 lock=$state/operation.lock
 mkdir "$lock" 2>/dev/null || fail 'Another network operation is in progress'
 trap 'rmdir "$lock"' 0
 journal=$state/$dev.undo
+record_undo() {
+    tab=$(printf '\t')
+    first=1
+    line=
+    for arg in "$@"; do
+        case "$arg" in
+            *"$tab"*|*'
+'*) fail 'Invalid control character in undo record' ;;
+        esac
+        if [ "$first" = 1 ]; then
+            line=$arg
+            first=0
+        else
+            line="$line$tab$arg"
+        fi
+    done
+    printf '%s\n' "$line" >> "$journal"
+}
+run_undo_line() {
+    tab=$(printf '\t')
+    old_ifs=$IFS
+    IFS=$tab
+    set -f
+    # shellcheck disable=SC2086
+    set -- $1
+    set +f
+    IFS=$old_ifs
+    [ "$#" -ge 1 ] || return 1
+    op=$1
+    shift
+    case "$op" in
+        rm_file)
+            [ "$#" -eq 1 ] || return 1
+            case "$1" in "$state/$dev.runtime."*) ;; *) return 1 ;; esac
+            case "$1" in *..*) return 1 ;; esac
+            [ ! -L "$1" ] || return 1
+            rm -f "$1"
+            ;;
+        bsd_destroy_tun)
+            [ "$#" -eq 2 ] || return 1
+            case "$1" in "$dev") ;; *) return 1 ;; esac
+            case "$2" in "$state/$dev.runtime."*) ;; *) return 1 ;; esac
+            ifconfig "$1" destroy 2>/dev/null || tayga --config "$2" --rmtun
+            ;;
+        linux_del_link)
+            [ "$#" -eq 1 ] && [ "$1" = "$dev" ] || return 1
+            ip link delete dev "$1"
+            ;;
+        sysctl_set)
+            [ "$#" -eq 2 ] || return 1
+            case "$1" in ''|*[!a-zA-Z0-9_.:-]*) return 1 ;; esac
+            case "$2" in ''|*[!0-9]*) return 1 ;; esac
+            sysctl -w "$1=$2" >/dev/null
+            ;;
+        bsd_del_route4)
+            [ "$#" -eq 1 ] || return 1
+            route delete -net "$1" >/dev/null 2>&1 || :
+            ;;
+        bsd_del_route6)
+            [ "$#" -eq 1 ] || return 1
+            route delete -inet6 "$1" >/dev/null 2>&1 || :
+            ;;
+        linux_del_route)
+            [ "$#" -ge 2 ] || return 1
+            case "$1" in -4|-6) ;; *) return 1 ;; esac
+            fam=$1; dest=$2; shift 2
+            for tok in "$dest" "$@"; do
+                case "$tok" in ''|*[!a-zA-Z0-9_.:/-]*) return 1 ;; esac
+            done
+            ip "$fam" route del "$dest" "$@"
+            ;;
+        ipt_del_chain)
+            [ "$#" -eq 3 ] || return 1
+            case "$1" in iptables|ip6tables) ;; *) return 1 ;; esac
+            case "$2" in filter|mangle|nat) ;; *) return 1 ;; esac
+            case "$3" in "TAYGA_SFX_$dev") ;; *) return 1 ;; esac
+            "$1" -w -t "$2" -F "$3" && "$1" -w -t "$2" -X "$3"
+            ;;
+        ipt_del_jump)
+            [ "$#" -eq 4 ] || return 1
+            case "$1" in iptables|ip6tables) ;; *) return 1 ;; esac
+            case "$2" in filter|mangle|nat) ;; *) return 1 ;; esac
+            case "$3" in FORWARD|POSTROUTING|OUTPUT) ;; *) return 1 ;; esac
+            case "$4" in "TAYGA_SFX_$dev") ;; *) return 1 ;; esac
+            "$1" -w -t "$2" -D "$3" -j "$4"
+            ;;
+        ipt_del_output_mangle)
+            [ "$#" -eq 1 ] && [ "$1" = "$dev" ] || return 1
+            iptables -w -t mangle -D OUTPUT -j "TAYGA_SFX_$1"
+            ;;
+        fwd_rm_iface)
+            [ "$#" -eq 1 ] && [ "$1" = "$dev" ] || return 1
+            firewall-cmd --zone=drop --remove-interface="$1" >/dev/null 2>&1 || :
+            ;;
+        fwd_rm_direct)
+            [ "$#" -ge 5 ] || return 1
+            firewall-cmd --direct --remove-rule "$@" >/dev/null 2>&1 || :
+            ;;
+        fwd_rm_masq)
+            [ "$#" -eq 2 ] || return 1
+            case "$1" in ''|*[!a-zA-Z0-9_.:-]*) return 1 ;; esac
+            case "$2" in ''|*[!0-9./]*) return 1 ;; esac
+            firewall-cmd --zone="$1" --remove-rich-rule="rule family='ipv4' source address='$2' masquerade" >/dev/null 2>&1 || :
+            ;;
+        nft_del_table)
+            [ "$#" -eq 1 ] && [ "$1" = "tayga_sfx_$dev" ] || return 1
+            nft delete table inet "$1"
+            ;;
+        bsd_kldunload_pf)
+            [ "$#" -eq 0 ] || return 1
+            kldunload pf >/dev/null 2>&1 || :
+            ;;
+        bsd_pf_disable)
+            [ "$#" -eq 0 ] || return 1
+            pfctl -d >/dev/null 2>&1 || :
+            ;;
+        bsd_pf_kill_label)
+            [ "$#" -eq 1 ] && [ "$1" = "$dev" ] || return 1
+            pfctl -M -k label -k "tayga_sfx-$1" >/dev/null 2>&1 || :
+            ;;
+        bsd_pf_flush_state)
+            [ "$#" -eq 1 ] && [ "$1" = "$dev" ] || return 1
+            pfctl -M -i "$1" -Fs >/dev/null 2>&1 || :
+            ;;
+        bsd_pf_flush_anchor)
+            [ "$#" -eq 1 ] && [ "$1" = "$dev" ] || return 1
+            pfctl -a "tayga_sfx/$1" -F rules >/dev/null 2>&1 && pfctl -a "tayga_sfx/$1" -F nat >/dev/null 2>&1 || :
+            ;;
+        bsd_del_alias6)
+            [ "$#" -eq 2 ] || return 1
+            case "$1" in ''|*[!a-zA-Z0-9_.:-]*) return 1 ;; esac
+            case "$2" in ''|*[!0-9a-fA-F:]*) return 1 ;; esac
+            ifconfig "$1" inet6 "$2" -alias >/dev/null 2>&1 || :
+            ;;
+        bsd_del_ndp)
+            [ "$#" -eq 1 ] || return 1
+            case "$1" in ''|*[!0-9a-fA-F:]*) return 1 ;; esac
+            ndp -d "$1" >/dev/null 2>&1 || :
+            ;;
+        linux_del_proxy_ndp)
+            [ "$#" -eq 2 ] || return 1
+            case "$1" in ''|*[!0-9a-fA-F:]*) return 1 ;; esac
+            case "$2" in ''|*[!a-zA-Z0-9_.:-]*) return 1 ;; esac
+            ip -6 neigh del proxy "$1" dev "$2"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
 rollback() {
     if [ -f "$journal" ]; then
-        # All journal arguments originate from validated tokens below.
         while [ -s "$journal" ]; do
             undo=$(tail -n 1 "$journal")
-            sh -ec "$undo" || return 1
+            run_undo_line "$undo" || return 1
             sed '$d' "$journal" > "$lock/undo"
             mv "$lock/undo" "$journal"
         done
@@ -118,18 +278,16 @@ trap 'exit 1' HUP INT TERM
 # Keep a controller-owned configuration until the last undo operation. A
 # supervisor's private snapshot may disappear before ExecStopPost runs.
 runtime_config=$(mktemp "$state/$dev.runtime.XXXXXXXX")
-# Shell quote the generated path before storing the undo action.
-quoted_runtime=$(printf '%s' "$runtime_config" | sed "s/'/'\\''/g")
-printf "rm -f '%s'\n" "$quoted_runtime" >> "$journal"
+record_undo rm_file "$runtime_config"
 cp "$config" "$runtime_config"
 chmod 600 "$runtime_config"
 # Validate/create TUN first; failure never removes a pre-existing interface.
 tayga --config "$runtime_config" --mktun
 if [ "$os" = FreeBSD ]; then
-    printf "ifconfig %s destroy 2>/dev/null || tayga --config '%s' --rmtun\n" "$dev" "$quoted_runtime" >> "$journal"
+    record_undo bsd_destroy_tun "$dev" "$runtime_config"
     ifconfig "$dev" mtu "$mtu" up
 else
-    printf 'ip link delete dev %s\n' "$dev" >> "$journal"
+    record_undo linux_del_link "$dev"
     ip link set dev "$dev" mtu "$mtu" up
 fi
 if [ "$mode" = nat64 ]; then
@@ -161,7 +319,7 @@ set_sysctl() {
     case "$previous" in ''|*[!0-9]*) fail 'Unexpected sysctl value' ;; esac
     if [ "$previous" != "$desired" ]; then
         sysctl -w "$key=$desired" >/dev/null
-        printf 'sysctl -w %s=%s >/dev/null\n' "$key" "$previous" >> "$journal"
+        record_undo sysctl_set "$key" "$previous"
     fi
 }
 if [ "$os" = FreeBSD ]; then
@@ -204,27 +362,25 @@ add_route() {
         case "$family" in
             -4)
                 route add -net "$destination" "$@"
-                printf 'route delete -net %s >/dev/null 2>&1 || :\n' "$destination" >> "$journal"
+                record_undo bsd_del_route4 "$destination"
                 ;;
             -6)
                 route add -inet6 "$destination" "$@"
-                printf 'route delete -inet6 %s >/dev/null 2>&1 || :\n' "$destination" >> "$journal"
+                record_undo bsd_del_route6 "$destination"
                 ;;
         esac
     else
         ip "$family" route add "$destination" "$@"
-        printf 'ip %s route del %s' "$family" "$destination" >> "$journal"
-        for arg in "$@"; do printf ' %s' "$arg" >> "$journal"; done
-        printf '\n' >> "$journal"
+        record_undo linux_del_route "$family" "$destination" "$@"
     fi
 }
 fw_chain() {
     tool=$1; table=$2; parent=$3
     chain=TAYGA_SFX_$dev
     "$tool" -w -t "$table" -N "$chain"
-    printf '%s -w -t %s -F %s && %s -w -t %s -X %s\n' "$tool" "$table" "$chain" "$tool" "$table" "$chain" >> "$journal"
+    record_undo ipt_del_chain "$tool" "$table" "$chain"
     "$tool" -w -t "$table" -I "$parent" 1 -j "$chain"
-    printf '%s -w -t %s -D %s -j %s\n' "$tool" "$table" "$parent" "$chain" >> "$journal"
+    record_undo ipt_del_jump "$tool" "$table" "$parent" "$chain"
 }
 fw_accept6() {
     fw_chain ip6tables filter FORWARD
@@ -246,36 +402,44 @@ if [ "$firewall" = iptables ]; then
     fw_chain ip6tables mangle FORWARD
     ip6tables -w -t mangle -A "$chain" -o "$dev" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 elif [ "$firewall" = firewalld ]; then
-    firewall-cmd --zone=trusted --add-interface="$dev"
-    printf 'firewall-cmd --zone=trusted --remove-interface=%s >/dev/null 2>&1 || :\n' "$dev" >> "$journal"
+    firewall-cmd --zone=drop --add-interface="$dev"
+    record_undo fwd_rm_iface "$dev"
+    firewall-cmd --direct --add-rule ipv4 filter INPUT 0 -i "$dev" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    record_undo fwd_rm_direct ipv4 filter INPUT 0 -i "$dev" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    firewall-cmd --direct --add-rule ipv4 filter INPUT 1 -i "$dev" -j DROP
+    record_undo fwd_rm_direct ipv4 filter INPUT 1 -i "$dev" -j DROP
+    firewall-cmd --direct --add-rule ipv6 filter INPUT 0 -i "$dev" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    record_undo fwd_rm_direct ipv6 filter INPUT 0 -i "$dev" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    firewall-cmd --direct --add-rule ipv6 filter INPUT 1 -i "$dev" -j DROP
+    record_undo fwd_rm_direct ipv6 filter INPUT 1 -i "$dev" -j DROP
     firewall-cmd --direct --add-rule ipv4 mangle FORWARD 0 -o "$dev" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
-    printf 'firewall-cmd --direct --remove-rule ipv4 mangle FORWARD 0 -o %s -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu >/dev/null 2>&1 || :\n' "$dev" >> "$journal"
+    record_undo fwd_rm_direct ipv4 mangle FORWARD 0 -o "$dev" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
     firewall-cmd --direct --add-rule ipv6 mangle FORWARD 0 -o "$dev" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
-    printf 'firewall-cmd --direct --remove-rule ipv6 mangle FORWARD 0 -o %s -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu >/dev/null 2>&1 || :\n' "$dev" >> "$journal"
+    record_undo fwd_rm_direct ipv6 mangle FORWARD 0 -o "$dev" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 fi
 fw_firewalld() {
     wan_zone=$(firewall-cmd --get-zone-of-interface="$wan" 2>/dev/null || :)
     [ -n "$wan_zone" ] || wan_zone=$(firewall-cmd --get-default-zone 2>/dev/null || echo public)
     case "$wan_zone" in ''|*[!a-zA-Z0-9_.:-]*) wan_zone=public ;; esac
     firewall-cmd --direct --add-rule ipv4 filter FORWARD 0 -i "$dev" -o "$wan" -s "$pool" -j ACCEPT
-    printf 'firewall-cmd --direct --remove-rule ipv4 filter FORWARD 0 -i %s -o %s -s %s -j ACCEPT >/dev/null 2>&1 || :\n' "$dev" "$wan" "$pool" >> "$journal"
+    record_undo fwd_rm_direct ipv4 filter FORWARD 0 -i "$dev" -o "$wan" -s "$pool" -j ACCEPT
     if [ "$mode" = siit ]; then
         firewall-cmd --direct --add-rule ipv4 filter FORWARD 0 -i "$wan" -o "$dev" -d "$pool" -j ACCEPT
-        printf 'firewall-cmd --direct --remove-rule ipv4 filter FORWARD 0 -i %s -o %s -d %s -j ACCEPT >/dev/null 2>&1 || :\n' "$wan" "$dev" "$pool" >> "$journal"
+        record_undo fwd_rm_direct ipv4 filter FORWARD 0 -i "$wan" -o "$dev" -d "$pool" -j ACCEPT
     else
         firewall-cmd --direct --add-rule ipv4 filter FORWARD 0 -i "$wan" -o "$dev" -d "$pool" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-        printf 'firewall-cmd --direct --remove-rule ipv4 filter FORWARD 0 -i %s -o %s -d %s -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT >/dev/null 2>&1 || :\n' "$wan" "$dev" "$pool" >> "$journal"
+        record_undo fwd_rm_direct ipv4 filter FORWARD 0 -i "$wan" -o "$dev" -d "$pool" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
         firewall-cmd --zone="$wan_zone" --add-rich-rule="rule family='ipv4' source address='$pool' masquerade"
-        printf 'firewall-cmd --zone=%s --remove-rich-rule="rule family=\047ipv4\047 source address=\047%s\047 masquerade" >/dev/null 2>&1 || :\n' "$wan_zone" "$pool" >> "$journal"
+        record_undo fwd_rm_masq "$wan_zone" "$pool"
     fi
     firewall-cmd --direct --add-rule ipv6 filter FORWARD 0 -o "$dev" -d "$pref64" -j ACCEPT
-    printf 'firewall-cmd --direct --remove-rule ipv6 filter FORWARD 0 -o %s -d %s -j ACCEPT >/dev/null 2>&1 || :\n' "$dev" "$pref64" >> "$journal"
+    record_undo fwd_rm_direct ipv6 filter FORWARD 0 -o "$dev" -d "$pref64" -j ACCEPT
     if [ "$mode" = siit ]; then
         firewall-cmd --direct --add-rule ipv6 filter FORWARD 0 -i "$dev" -s "$pref64" -j ACCEPT
-        printf 'firewall-cmd --direct --remove-rule ipv6 filter FORWARD 0 -i %s -s %s -j ACCEPT >/dev/null 2>&1 || :\n' "$dev" "$pref64" >> "$journal"
+        record_undo fwd_rm_direct ipv6 filter FORWARD 0 -i "$dev" -s "$pref64" -j ACCEPT
     else
         firewall-cmd --direct --add-rule ipv6 filter FORWARD 0 -i "$dev" -s "$pref64" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-        printf 'firewall-cmd --direct --remove-rule ipv6 filter FORWARD 0 -i %s -s %s -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT >/dev/null 2>&1 || :\n' "$dev" "$pref64" >> "$journal"
+        record_undo fwd_rm_direct ipv6 filter FORWARD 0 -i "$dev" -s "$pref64" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
     fi
 }
 fw_nft() {
@@ -315,17 +479,17 @@ fw_nft() {
         printf '}\n'
     } > "$lock/rules.nft"
     nft -f "$lock/rules.nft"
-    printf 'nft delete table inet %s\n' "$table" >> "$journal"
+    record_undo nft_del_table "$table"
     rm -f "$lock/rules.nft"
 }
 fw_pf() {
     if [ ! -c /dev/pf ]; then
         kldload pf || fail 'Failed to load pf kernel module'
-        printf 'kldunload pf >/dev/null 2>&1 || :\n' >> "$journal"
+        record_undo bsd_kldunload_pf
     fi
     if ! pfctl -s info 2>/dev/null | grep -q 'Status: Enabled'; then
         pfctl -e || fail 'Failed to enable pf'
-        printf 'pfctl -d >/dev/null 2>&1 || :\n' >> "$journal"
+        record_undo bsd_pf_disable
     fi
     # pfctl -sn/-sr are not a complete PF configuration export. Reloading
     # their output resets global options and can discard administrative state.
@@ -360,20 +524,16 @@ fw_pf() {
             printf 'pass in quick on %s inet from any to any keep state label "%s"\n' "$dev" "$label"
             printf 'pass out quick on %s inet from any to any keep state label "%s"\n' "$dev" "$label"
             if [ "$address_mode" = nat66 ]; then
-                printf 'pass out quick on %s inet6 from { %s, %s, %s } to any keep state label "%s"\n' "$uplink6" "$clat6" "$addr6" "$nat66_address" "$label"
-                printf 'pass in quick on %s inet6 from any to { %s, %s } keep state label "%s"\n' "$uplink6" "$clat6" "$nat66_address" "$label"
+                printf 'pass out on %s inet6 from { %s, %s, %s } to %s keep state label "%s"\n' "$uplink6" "$clat6" "$addr6" "$nat66_address" "$pref64" "$label"
             else
-                printf 'pass out quick on %s inet6 from %s to any keep state label "%s"\n' "$uplink6" "$clat6" "$label"
-                printf 'pass in quick on %s inet6 from any to %s keep state label "%s"\n' "$uplink6" "$clat6" "$label"
+                printf 'pass out on %s inet6 from %s to %s keep state label "%s"\n' "$uplink6" "$clat6" "$pref64" "$label"
             fi
         fi
     } > "$lock/rules.pf"
     pfctl -a "tayga_sfx/$dev" -f "$lock/rules.pf" || fail "Failed to load pf rules for anchor tayga_sfx/$dev"
-    {
-        printf 'pfctl -M -k label -k "tayga_sfx-%s" >/dev/null 2>&1 || :\n' "$dev"
-        printf 'pfctl -M -i %s -Fs >/dev/null 2>&1 || :\n' "$dev"
-        printf 'pfctl -a tayga_sfx/%s -F rules >/dev/null 2>&1 && pfctl -a tayga_sfx/%s -F nat >/dev/null 2>&1 || :\n' "$dev" "$dev"
-    } >> "$journal"
+    record_undo bsd_pf_kill_label "$dev"
+    record_undo bsd_pf_flush_state "$dev"
+    record_undo bsd_pf_flush_anchor "$dev"
     rm -f "$lock/rules.pf"
 }
 case "$mode" in
@@ -386,15 +546,17 @@ case "$mode" in
             done
         else [ -n "$pool" ] || fail 'NAT64 requires dynamic-pool'
         fi
+        addr4=$(get ipv4-addr)
+        case "$addr4" in ''|*[!0-9.]*) fail 'Invalid IPv4 address' ;; esac
         if [ "$os" = FreeBSD ]; then
-            ifconfig "$dev" inet "$(get ipv4-addr)" "$(get ipv4-addr)" up
+            ifconfig "$dev" inet "$addr4" "$addr4" up
             add_route -4 "$pool" -interface "$dev"
             add_route -6 "$pref64" -interface "$dev"
             wan=$(route -n get default 2>/dev/null | awk '$1=="interface:" {print $2}')
             case "$wan" in ''|*[!a-zA-Z0-9_.:-]*) fail 'An IPv4 default-route interface is required' ;; esac
             fw_pf
         else
-            ip -4 addr add "$(get ipv4-addr)/32" dev "$dev"
+            ip -4 addr add "$addr4/32" dev "$dev"
             add_route -4 "$pool" dev "$dev"
             add_route -6 "$pref64" dev "$dev"
             if [ "$mode" = siit ]; then
@@ -469,10 +631,10 @@ case "$mode" in
                     fi
                     if [ "$address" = "$addr6" ]; then
                         ifconfig "$uplink6" inet6 "$address/128" alias
-                        printf 'ifconfig %s inet6 %s -alias >/dev/null 2>&1 || :\n' "$uplink6" "$address" >> "$journal"
+                        record_undo bsd_del_alias6 "$uplink6" "$address"
                     else
                         ndp -s "$address" "$link_address" proxy
-                        printf 'ndp -d %s >/dev/null 2>&1 || :\n' "$address" >> "$journal"
+                        record_undo bsd_del_ndp "$address"
                     fi
                 done
             else
@@ -481,7 +643,7 @@ case "$mode" in
                     if ip -6 neigh show proxy dev "$uplink6" | awk '{print $1}' | grep -Fx "$address" >/dev/null; then fail 'A proxy NDP entry already exists'; fi
                     if ip -6 addr show dev "$uplink6" | awk '$1=="inet6" {split($2,a,"/");print a[1]}' | grep -Fx "$address" >/dev/null; then fail 'Proxy address is already assigned to the uplink'; fi
                     ip -6 neigh add proxy "$address" dev "$uplink6"
-                    printf 'ip -6 neigh del proxy %s dev %s\n' "$address" "$uplink6" >> "$journal"
+                    record_undo linux_del_proxy_ndp "$address" "$uplink6"
                 done
             fi
         elif [ "$address_mode" = nat66 ]; then
@@ -501,7 +663,7 @@ case "$mode" in
                 elif [ "$firewall" = firewalld ]; then
                     for address in "$clat6" "$addr6"; do
                         firewall-cmd --direct --add-rule ipv6 nat POSTROUTING 0 -o "$uplink6" -s "$address/128" -d "$pref64" -j SNAT --to-source "$nat66_address"
-                        printf 'firewall-cmd --direct --remove-rule ipv6 nat POSTROUTING 0 -o %s -s %s/128 -d %s -j SNAT --to-source %s >/dev/null 2>&1 || :\n' "$uplink6" "$address" "$pref64" "$nat66_address" >> "$journal"
+                        record_undo fwd_rm_direct ipv6 nat POSTROUTING 0 -o "$uplink6" -s "$address/128" -d "$pref64" -j SNAT --to-source "$nat66_address"
                     done
                 fi
             fi
@@ -518,14 +680,14 @@ case "$mode" in
                 fw_accept6 "$clat6/128"
                 # Reuse the mangle chain from FORWARD for locally generated IPv4.
                 iptables -w -t mangle -I OUTPUT 1 -j "TAYGA_SFX_$dev"
-                printf 'iptables -w -t mangle -D OUTPUT -j TAYGA_SFX_%s\n' "$dev" >> "$journal"
+                record_undo ipt_del_output_mangle "$dev"
             elif [ "$firewall" = firewalld ]; then
                 firewall-cmd --direct --add-rule ipv4 mangle OUTPUT 0 -o "$dev" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
-                printf 'firewall-cmd --direct --remove-rule ipv4 mangle OUTPUT 0 -o %s -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu >/dev/null 2>&1 || :\n' "$dev" >> "$journal"
+                record_undo fwd_rm_direct ipv4 mangle OUTPUT 0 -o "$dev" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
                 firewall-cmd --direct --add-rule ipv6 filter FORWARD 0 -i "$dev" -o "$uplink6" -s "$clat6" -j ACCEPT
-                printf 'firewall-cmd --direct --remove-rule ipv6 filter FORWARD 0 -i %s -o %s -s %s -j ACCEPT >/dev/null 2>&1 || :\n' "$dev" "$uplink6" "$clat6" >> "$journal"
+                record_undo fwd_rm_direct ipv6 filter FORWARD 0 -i "$dev" -o "$uplink6" -s "$clat6" -j ACCEPT
                 firewall-cmd --direct --add-rule ipv6 filter FORWARD 0 -i "$uplink6" -o "$dev" -d "$clat6" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-                printf 'firewall-cmd --direct --remove-rule ipv6 filter FORWARD 0 -i %s -o %s -d %s -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT >/dev/null 2>&1 || :\n' "$uplink6" "$dev" "$clat6" >> "$journal"
+                record_undo fwd_rm_direct ipv6 filter FORWARD 0 -i "$uplink6" -o "$dev" -d "$clat6" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
             else fw_nft
             fi
             add_route -6 "$clat6/128" dev "$dev"

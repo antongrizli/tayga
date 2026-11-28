@@ -54,6 +54,93 @@ class OpenWrtPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'refusing'):
             self.prepare()
 
+    @unittest.skipUnless(sys.platform.startswith('linux') and os.geteuid() == 0,
+                         'requires Linux stat and root-owned test directories')
+    def test_managed_dns_only_uses_protected_paths(self):
+        runtime = self.sdk / 'tmp'
+        runtime.mkdir()
+        runtime.chmod(0o1777)
+        stale = runtime / 'dnsmasq.unconfigured.d'
+        stale.mkdir()
+        state = self.sdk / 'state'
+        state.mkdir(mode=0o700)
+        (state / 'token').write_text('owner.test\n')
+        hosts = state / 'dns64.hosts'
+        hosts.write_text('192.0.2.5 resolver.example # comment\n'
+                         '192.0.2.256 invalid.example\n'
+                         '192.0.2.6 /invalid.example/ alternate.example\r\n')
+        (runtime / 'tayga-dns64.hosts').write_text('192.0.2.7 legacy.example\n')
+        helper = self.sdk / 'pref64-discover'
+        helper.write_text('#!/bin/sh\nsleep 2\n')
+        helper.chmod(0o755)
+        result = subprocess.run(['sh', '-c', '''
+            TAYGA_NETWORK_LIBRARY=1 . "$1"
+            dns_tmp=$2 net=$3 dns_hosts=$4
+            mode=nat64 enable_dns64=yes token=owner.test prefix=64:ff9b::/96 dns64_upstream=none
+            uci() {
+                case "$*" in
+                    '-q -X show dhcp') printf '%s\\n' 'dhcp.cfg01411c=dnsmasq' 'dhcp.lan=dnsmasq' ;;
+                    '-q get dhcp.lan.confdir') printf '%s\\n' "$dns_tmp/dnsmasq.custom.d,*.conf" ;;
+                    *) return 1 ;;
+                esac
+            }
+            net_dns_up
+        ''', 'sh', str(ROOT / 'packaging/openwrt/openwrt-network.sh'),
+            str(runtime), str(state), str(hosts)], capture_output=True, text=True,
+            env={**os.environ, 'PATH': f'{self.sdk}:{os.environ["PATH"]}'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        filename = '95-tayga-managed.conf'
+        self.assertFalse((stale / filename).exists())
+        for directory in ('dnsmasq.d', 'dnsmasq.cfg01411c.d', 'dnsmasq.lan.d', 'dnsmasq.custom.d'):
+            dropin = runtime / directory / filename
+            policies = dropin.read_text().splitlines()
+            self.assertIn('server=127.0.0.1#5364', policies)
+            self.assertIn('rebind-domain-ok=resolver.example', policies)
+            self.assertIn('rebind-domain-ok=alternate.example', policies)
+            self.assertNotIn('rebind-domain-ok=legacy.example', policies)
+            self.assertNotIn('rebind-domain-ok=invalid.example', policies)
+            self.assertNotIn('rebind-domain-ok=/invalid.example/', policies)
+            self.assertNotIn('rebind-domain-ok=comment', policies)
+            self.assertEqual(dropin.stat().st_mode & 0o777, 0o644)
+
+    @unittest.skipUnless(sys.platform.startswith('linux') and os.geteuid() == 0,
+                         'requires Linux stat and root-owned test directories')
+    def test_managed_dns_rejects_writable_configuration(self):
+        runtime = self.sdk / 'tmp'
+        runtime.mkdir()
+        runtime.chmod(0o1777)
+        directory = runtime / 'dnsmasq.d'
+        directory.mkdir()
+        state = self.sdk / 'state'
+        state.mkdir(mode=0o700)
+        (state / 'token').write_text('owner.test\n')
+        hosts = state / 'dns64.hosts'
+        hosts.write_text('192.0.2.5 resolver.example\n')
+        job = '''
+            TAYGA_NETWORK_LIBRARY=1 . "$1"
+            dns_tmp=$2 net=$3 dns_hosts=$4
+            mode=$5 enable_dns64=yes host_dns=public token=owner.test
+            uci() { :; }
+            net_dns_up
+        '''
+        helper = ROOT / 'packaging/openwrt/openwrt-network.sh'
+        for mode, writable, message in (
+            ('clat', directory, 'Unsafe dnsmasq drop-in directory'),
+            ('nat64', hosts, 'DNS64 hosts file must be regular and root-owned'),
+        ):
+            with self.subTest(mode=mode):
+                normal = writable.stat().st_mode & 0o777
+                writable.chmod(normal | 0o002)
+                try:
+                    failed = subprocess.run(['sh', '-c', job, 'sh', str(helper),
+                        str(runtime), str(state), str(hosts), mode],
+                        capture_output=True, text=True)
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertIn(message, failed.stderr)
+                    self.assertFalse((directory / '95-tayga-managed.conf').exists())
+                finally:
+                    writable.chmod(normal)
+
     def test_network_down_waits_for_object_removal(self):
         net = self.sdk / 'network'
         net.mkdir()

@@ -3,6 +3,8 @@
 # net_cleanup also receives the optional lease from the sourcing netifd protocol; ash uses fd 1000 for procd_lock.
 # shellcheck disable=SC2034,SC2119,SC2120,SC3023
 net=/var/run/tayga-managed/network
+dns_tmp=/tmp
+dns_hosts=/etc/tayga-managed/dns64.hosts
 net_fail() { echo "ERROR: $*" >&2; return 1; }
 net_get() { awk -v key="$1" '$1==key {print $2}' "$config"; }
 net_meta() { awk -v key="$1" '$1=="#" && $2==key {print $3}' "$config"; }
@@ -76,13 +78,33 @@ net_owned() {
 }
 net_reload() { timeout 20 fw4 check && timeout 20 fw4 reload; }
 net_dns_dirs() {
-    printf '%s\n' /tmp/dnsmasq.d
-    for d in /tmp/dnsmasq.*.d; do
-        [ -d "$d" ] && printf '%s\n' "$d"
-    done
+    printf '%s/dnsmasq.d\n' "$dns_tmp"
     if command -v uci >/dev/null 2>&1; then
-        uci -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\/tmp\/dnsmasq.\1.d/p'
+        uci -q -X show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([A-Za-z0-9_][A-Za-z0-9_]*\)=dnsmasq$/\1/p' |
+        while IFS= read -r section; do
+            printf '%s/dnsmasq.%s.d\n' "$dns_tmp" "$section"
+            configured=$(uci -q get "dhcp.$section.confdir" 2>/dev/null) || continue
+            configured=${configured%%,*}
+            case "$configured" in "$dns_tmp"/*) ;; *) continue ;; esac
+            case "${configured#"$dns_tmp"/}" in
+                *[!A-Za-z0-9_.-]*) ;;
+                dnsmasq.*.d) printf '%s\n' "$configured" ;;
+            esac
+        done
     fi
+}
+net_dns_trusted_path() {
+    [ ! -L "$1" ] || return 1
+    # BusyBox stat does not follow a final symlink by default.
+    dns_stat=$(stat -c '%u:%a' -- "$1") || return 1
+    [ "${dns_stat%:*}" = 0 ] || return 1
+    dns_perms=${dns_stat#*:}
+    [ "$((0$dns_perms & 022))" = 0 ] || {
+        [ "${2:-}" = sticky ] && [ "$((0$dns_perms & 01000))" != 0 ]
+    }
+}
+net_dns_trusted_tmp() {
+    [ -d "$dns_tmp" ] && net_dns_trusted_path "$dns_tmp" sticky
 }
 net_dns_cleanup() {
     if [ -f "$net/dns64.identity" ]; then
@@ -98,8 +120,12 @@ net_dns_cleanup() {
     if [ -f "$net/dnsmasq.files" ]; then
         dns_changed=0
         while IFS= read -r dns_file; do
-            [ -n "$dns_file" ] || continue
-            if [ -f "$dns_file" ] && [ ! -L "$dns_file" ] && [ "$(head -n 1 "$dns_file" 2>/dev/null || :)" = "# tayga-managed:$token" ]; then
+            dns_dir=${dns_file%/*}
+            [ "${dns_file##*/}" = 95-tayga-managed.conf ] || continue
+            [ "${dns_dir%/*}" = "$dns_tmp" ] || continue
+            if net_dns_trusted_tmp && net_dns_trusted_path "$dns_dir" &&
+                [ -f "$dns_file" ] && net_dns_trusted_path "$dns_file" &&
+                [ "$(head -n 1 "$dns_file" 2>/dev/null || :)" = "# tayga-managed:$token" ]; then
                 rm -f "$dns_file"
                 dns_changed=1
             fi
@@ -110,32 +136,54 @@ net_dns_cleanup() {
         fi
     fi
 }
-net_dns_up() {
-    want_dns=0
-    if [ "$mode" = nat64 ] && [ "$enable_dns64" = yes ]; then
-        want_dns=1
-        pref64-discover --hosts-file /tmp/tayga-dns64.hosts --serve-dns64 127.0.0.1#5364 "$prefix" "$dns64_upstream" </dev/null >/dev/null 2>&1 8>&- &
+net_dns_up() (
+    case "$mode:$enable_dns64:$host_dns" in nat64:yes:*|clat:*:public*) ;; *) return 0 ;; esac
+    net_dns_trusted_tmp || { net_fail 'Unsafe dnsmasq temporary directory'; return 1; }
+    dns_owner=$token
+    exec 7> "${net%/*}/network-cleanup.lock" || return 1
+    flock -x 7 || return 1
+    net_owned && [ "$token" = "$dns_owner" ] && [ ! -f "$net/cleaned" ] || return 1
+
+    if [ "$mode" = nat64 ]; then
+        set --
+        if [ -e "$dns_hosts" ] || [ -L "$dns_hosts" ]; then
+            if [ ! -f "$dns_hosts" ] || ! net_dns_trusted_path "${dns_hosts%/*}" || ! net_dns_trusted_path "$dns_hosts"; then
+                net_fail 'DNS64 hosts file must be regular and root-owned under protected state'; return 1
+            fi
+            set -- --hosts-file "$dns_hosts"
+        fi
+        pref64-discover "$@" --serve-dns64 127.0.0.1#5364 "$prefix" "$dns64_upstream" </dev/null >/dev/null 2>&1 7>&- 8>&- &
         dns_pid=$!
         [ -r "/proc/$dns_pid/stat" ] || return 1
         dns_ticks=$(awk '{print $22}' "/proc/$dns_pid/stat" 2>/dev/null || :)
         [ -n "$dns_ticks" ] || { kill "$dns_pid" 2>/dev/null || :; return 1; }
-        printf '%s %s %s\n' "$dns_pid" "$dns_ticks" "$token" > "$net/dns64.identity"
-    elif [ "$mode" = clat ]; then
-        case "$host_dns" in public*) want_dns=1 ;; esac
+        if ! printf '%s %s %s\n' "$dns_pid" "$dns_ticks" "$token" > "$net/dns64.identity"; then
+            kill "$dns_pid" 2>/dev/null || :
+            return 1
+        fi
     fi
-    [ "$want_dns" = 1 ] || return 0
-    : > "$net/dnsmasq.files"
+    dns_pending=
+    trap '[ -z "$dns_pending" ] || rm -f -- "$dns_pending"' EXIT
+    trap 'exit 1' HUP INT TERM
+    : > "$net/dnsmasq.files" || return 1
     for dns_dir in $(net_dns_dirs | sort -u); do
-        [ ! -L "$dns_dir" ] || return 1
-        mkdir -p "$dns_dir" || return 1
+        # Once verified, neither a sticky /tmp nor the directory's mode allows
+        # lower-trust users to replace its entries or the directory itself.
+        if [ ! -e "$dns_dir" ] && [ ! -L "$dns_dir" ]; then
+            (umask 022; mkdir -p -- "$dns_dir") || return 1
+        fi
+        if [ ! -d "$dns_dir" ] || ! net_dns_trusted_path "$dns_dir"; then
+            net_fail 'Unsafe dnsmasq drop-in directory'; return 1
+        fi
         dns_conf="$dns_dir/95-tayga-managed.conf"
-        [ ! -L "$dns_conf" ] || return 1
-        if [ -f "$dns_conf" ]; then
+        if [ -e "$dns_conf" ] || [ -L "$dns_conf" ]; then
+            [ -f "$dns_conf" ] && net_dns_trusted_path "$dns_conf" || return 1
             case "$(head -n 1 "$dns_conf" 2>/dev/null || :)" in
                 '# tayga-managed:'*) ;;
                 *) net_fail 'Existing dnsmasq drop-in preserved'; return 1 ;;
             esac
         fi
+        dns_pending=$(mktemp "$dns_dir/.tayga-managed.XXXXXXXX") || return 1
         if [ "$mode" = nat64 ]; then
             {
                 printf '# tayga-managed:%s\n' "$token"
@@ -143,28 +191,38 @@ net_dns_up() {
                 echo 'server=127.0.0.1#5364'
                 echo 'rebind-domain-ok=ipv4only.arpa'
                 echo 'rebind-domain-ok=internal'
-                if [ -f /tmp/tayga-dns64.hosts ]; then
-                    awk '!/^[[:space:]]*(#|$)/ {for(i=2;i<=NF;i++) print "rebind-domain-ok=" $i}' /tmp/tayga-dns64.hosts
+                if [ "$#" != 0 ]; then
+                    LC_ALL=C awk '
+                        { sub(/#.*/, ""); gsub(/\r/, " ") }
+                        NF > 1 && split($1, octets, /\./) == 4 {
+                            for (i=1; i<=4; i++)
+                                if (octets[i] !~ /^(0|[1-9][0-9]*)$/ || octets[i] > 255) next
+                            for (i=2; i<=NF; i++)
+                                if ($i ~ /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.?$/)
+                                    print "rebind-domain-ok=" $i
+                        }' "$dns_hosts"
                 fi
-            } > "$dns_conf"
+            } > "$dns_pending" || return 1
         else
             {
                 printf '# tayga-managed:%s\n' "$token"
                 echo 'no-resolv'
                 echo 'server=1.1.1.1'
                 echo 'server=8.8.8.8'
-            } > "$dns_conf"
+            } > "$dns_pending" || return 1
         fi
-        printf '%s\n' "$dns_conf" >> "$net/dnsmasq.files"
+        printf '%s\n' "$dns_conf" >> "$net/dnsmasq.files" || return 1
+        chmod 0644 "$dns_pending" && mv -f -- "$dns_pending" "$dns_conf" || return 1
+        dns_pending=
     done
     if [ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq running >/dev/null 2>&1; then
-        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || return 1
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 7>&- 8>&- || return 1
     fi
-}
+)
 net_cleanup() (
     mkdir -p /var/run/tayga-managed
-    exec 7> /var/run/tayga-managed/network-cleanup.lock
-    flock -x 7
+    exec 7> "${net%/*}/network-cleanup.lock" || return 1
+    flock -x 7 || return 1
     net_owned || return 0
     [ "$#" = 0 ] || [ "$1" = "$token" ] || return 0
     [ ! -f "$net/cleaned" ] || return 0

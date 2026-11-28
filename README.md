@@ -689,6 +689,11 @@ with a runtime `/tmp/dnsmasq*.d/95-tayga-managed.conf` drop-in); CLAT adds TCP M
 clamping, LAN-to-CLAT IPv4 masquerading, optional `proxy-ndp`/`nat66` adaptation
 and optional public DNS forwarding in `/tmp/dnsmasq*.d/95-tayga-managed.conf`;
 SIIT requires a native IPv6 route to its mapped endpoint and adds no masquerading.
+For managed NAT64 DNS64, optional local IPv4 host overrides belong in
+`/etc/tayga-managed/dns64.hosts`. Use a root-owned regular file with mode `0644`
+or `0600`, then restart the service. The previous `/tmp/tayga-dns64.hosts` path
+is ignored.
+
 Existing UCI network/firewall/DHCP files, global forwarding settings and
 administrator-owned TUNs/routes are preserved. Stop, WAN loss and network-package
 removal clean up owned resources.

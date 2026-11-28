@@ -587,6 +587,24 @@ static void test_offload_csum_and_extra_protos(void)
 	feed_ip4_vhdr(pkt, len, &vh);
 	assert(recv_out() < 0);
 
+	/* SEC-12: ICMPv4 and ICMPv6 with NEEDS_CSUM must be dropped cleanly */
+	memset(pkt, 0, 64);
+	pkt[20] = 8; /* ICMPv4 echo request */
+	len = build_ip4_hdr(pkt, "192.0.2.1", "8.8.8.8", 1, 64, 0, 16);
+	vh.flags = VIRTIO_NET_HDR_F_NEEDS_CSUM;
+	vh.csum_start = 20;
+	vh.csum_offset = 2;
+	feed_ip4_vhdr(pkt, len, &vh);
+	assert(recv_out() < 0);
+
+	memset(pkt, 0, 80);
+	pkt[40] = 128; /* ICMPv6 echo request */
+	len = build_ip6_hdr(pkt, "64:ff9b::0808:0808", "fd9b:64:1:ff::10", 58, 64, 16);
+	vh.csum_start = 40;
+	vh.csum_offset = 2;
+	feed_ip6_vhdr(pkt, len, &vh);
+	assert(recv_out() < 0);
+
 	/* TCP 6->4 with NEEDS_CSUM */
 	memset(pkt, 0, 80);
 	pkt[40] = 0x10; pkt[41] = 0x00; pkt[42] = 0x00; pkt[43] = 0x50;

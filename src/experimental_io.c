@@ -35,7 +35,7 @@ struct fragment_entry {
 };
 static struct {
 	pthread_mutex_t lock;
-	unsigned workers, free_count, next_queue, stop;
+	unsigned workers, free_count, held_frames, next_queue, stop;
 	int wake[EXP_WORKERS];
 	uint16_t free_slots[DISPATCH_FRAMES], flow_queues[65536];
 	unsigned head[EXP_WORKERS], tail[EXP_WORKERS], count[EXP_WORKERS];
@@ -127,8 +127,17 @@ int dispatch_submit(const uint8_t *buffer, int length)
 	struct fragment_entry *fragment = NULL;
 	if (parsed.fragmented) {
 		fragment = &dispatch.fragments[parsed.fragment_hash % DISPATCH_FRAGMENTS];
+		if (fragment->used && fragment->resolved == 2 &&
+		    memcmp(fragment->key, parsed.fragment_key, 40) != 0) {
+			/* Reclaim an expired tombstone slot for a distinct datagram. */
+			fragment->used = 0;
+			fragment->resolved = 0;
+		}
 		if (!fragment->used) {
 			fragment->used = 1;
+			fragment->resolved = 0;
+			fragment->queue = 0;
+			fragment->count = 0;
 			memcpy(fragment->key, parsed.fragment_key, 40);
 			fragment->first = fragment->last = -1;
 			fragment->deadline = mono_seconds() + 30;
@@ -148,7 +157,8 @@ int dispatch_submit(const uint8_t *buffer, int length)
 			queue = fragment->queue;
 	}
 	if (dispatch.stop || !dispatch.free_count ||
-	    (fragment && !fragment->resolved && dispatch.free_count <= 32))
+	    (fragment && !fragment->resolved &&
+	     (dispatch.free_count <= 32 || dispatch.held_frames >= DISPATCH_FRAMES / 4)))
 		goto drop;
 	unsigned slot = dispatch.free_slots[--dispatch.free_count];
 	if (packet_frame_acquire(&dispatch.pool, slot, &dispatch.tokens[slot])) {
@@ -168,12 +178,14 @@ int dispatch_submit(const uint8_t *buffer, int length)
 			fragment->first = slot;
 		fragment->last = slot;
 		fragment->count++;
+		dispatch.held_frames++;
 		atomic_fetch_add(&dispatch_held, 1);
 	} else {
 		dispatch_queue_locked(slot, queue);
 		if (fragment) {
 			for (int held = fragment->first; held >= 0; held = dispatch.next[held])
 				dispatch_queue_locked(held, queue);
+			dispatch.held_frames -= fragment->count;
 			fragment->first = fragment->last = -1;
 			fragment->count = 0;
 		}
@@ -228,17 +240,26 @@ void dispatch_expire(void)
 	pthread_mutex_lock(&dispatch.lock);
 	for (unsigned i = 0; i < DISPATCH_FRAGMENTS; i++) {
 		struct fragment_entry *f = &dispatch.fragments[i];
-		if (!f->used || f->resolved == 2 || cur < f->deadline)
+		if (!f->used || cur < f->deadline)
 			continue;
+		if (f->resolved == 2) {
+			/* After one tombstone grace period, clear the slot completely. */
+			f->used = 0;
+			f->resolved = 0;
+			memset(f->key, 0, sizeof(f->key));
+			continue;
+		}
 		for (int slot = f->first; slot >= 0;) {
 			int next = dispatch.next[slot];
 			dispatch_drop(dispatch.length[slot]);
 			dispatch_free_locked(slot);
 			slot = next;
 		}
+		dispatch.held_frames -= f->count;
 		f->first = f->last = -1;
 		f->count = 0;
 		f->resolved = 2;
+		f->deadline = cur + 30;
 		atomic_fetch_add(&dispatch_expired, 1);
 	}
 	pthread_mutex_unlock(&dispatch.lock);

@@ -47,9 +47,12 @@ COPY --from=build-env /app/pref64-discover /usr/local/sbin/pref64-discover
 # Install container scripts and templates from container rootfs
 COPY container/rootfs/ /
 
-# Ensure executable permissions and create backward-compatibility links
-RUN chmod +x /usr/sbin/tayga /usr/local/sbin/pref64-discover /usr/local/sbin/*.sh /usr/local/sbin/tayga-status 2>/dev/null || true \
+# Create dedicated unprivileged service user/group and ensure permissions
+RUN addgroup -S tayga && adduser -S -D -H -G tayga tayga \
+    && chmod +x /usr/sbin/tayga /usr/local/sbin/pref64-discover /usr/local/sbin/*.sh /usr/local/sbin/tayga-status 2>/dev/null || true \
     && mkdir -p /app /run /var/lib/tayga \
+    && chown tayga:tayga /var/lib/tayga \
+    && chmod 0750 /var/lib/tayga \
     && ln -s /usr/sbin/tayga /app/tayga \
     && ln -s /usr/local/sbin/entrypoint.sh /app/launch.sh \
     && ln -s /usr/local/sbin/clat-start.sh /app/launch-clat.sh \

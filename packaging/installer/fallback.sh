@@ -21,7 +21,7 @@ case "$mode" in
     else fail 'Install GNU make for source fallback'
     fi
     [ -f "$payload/source/Makefile" ] || fail 'Bundle has no embedded build sources'
-    (cd "$payload/source" && "$make_tool" CC=cc CFLAGS='-Wall -O2' LDFLAGS=-static VERSION="$version" BRANCH=installer-source COMMIT=embedded static pref64-discover) >&2
+    (cd "$payload/source" && "$make_tool" CC=cc CFLAGS='-Wall -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security' LDFLAGS='-static -Wl,-z,relro,-z,now,-z,noexecstack' VERSION="$version" BRANCH=installer-source COMMIT=embedded static pref64-discover) >&2
     cp "$payload/source/build/tayga" "$bin/tayga"
     cp "$payload/source/build/pref64-discover" "$bin/pref64-discover"
     ;;

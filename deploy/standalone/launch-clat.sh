@@ -1,4 +1,5 @@
 #!/bin/sh
+set -eu
 ## Launch tayga within a container
 
 
@@ -10,20 +11,28 @@ echo 1 > /proc/sys/net/ipv6/conf/all/proxy_ndp
 
 # Default environment variables
 TAYGA_PREF64="${TAYGA_PREF64:-64:ff9b::/96}"
-TAYGA_WKPF_STRICT="${TAYGA_WKPF_STRICT:-no}"
+TAYGA_WKPF_STRICT="${TAYGA_WKPF_STRICT:-yes}"
 TAYGA_MTU="${TAYGA_MTU:-65535}"
 TAYGA_LOG="${TAYGA_LOG:-drop reject icmp self dyn}"
 #Default address for tayga s in the DS-Lite range for CLAT use
-TAYGA_ADDR4="${TAYGA_ADDR:-192.0.0.2}"
+TAYGA_ADDR4="${TAYGA_ADDR:-${TAYGA_ADDR4:-192.0.0.2}}"
+TAYGA_GW4="${TAYGA_GW4:-}"
 #Must specify ADDR6 for clat
 WILLEXIT=""
-if [ -z "$TAYGA_ADDR6" ]; then echo "TAYGA_ADDR6 must be set"; WILLEXIT="1"; fi
+if [ -z "${TAYGA_ADDR6:-}" ]; then echo "TAYGA_ADDR6 must be set"; WILLEXIT="1"; fi
 #Must specify MAP4 and MAP6
-if [ -z "$TAYGA_MAP4" ]; then echo "TAYGA_MAP4 must be set"; WILLEXIT="1"; fi
-if [ -z "$TAYGA_MAP6" ]; then echo "TAYGA_MAP6 must be set"; WILLEXIT="1"; fi
+if [ -z "${TAYGA_MAP4:-}" ]; then echo "TAYGA_MAP4 must be set"; WILLEXIT="1"; fi
+if [ -z "${TAYGA_MAP6:-}" ]; then echo "TAYGA_MAP6 must be set"; WILLEXIT="1"; fi
 
 #Exit on validation error
 if [ -n "$WILLEXIT" ]; then exit 1; fi
+
+for val in "$TAYGA_PREF64" "$TAYGA_ADDR4" "$TAYGA_ADDR6" "$TAYGA_MAP4" "$TAYGA_MAP6" "$TAYGA_GW4"; do
+    case "$val" in *[!0-9a-fA-F:./]*) echo "Invalid address/prefix token: $val" >&2; exit 64 ;; esac
+done
+case "$TAYGA_WKPF_STRICT" in yes|no|true|false) ;; *) echo "Invalid TAYGA_WKPF_STRICT: $TAYGA_WKPF_STRICT" >&2; exit 64 ;; esac
+case "$TAYGA_MTU" in ''|*[!0-9]*) echo "Invalid TAYGA_MTU: $TAYGA_MTU" >&2; exit 64 ;; esac
+case "$TAYGA_LOG" in *[!a-zA-Z\ ]*) echo "Invalid TAYGA_LOG: $TAYGA_LOG" >&2; exit 64 ;; esac
 
 # Delete default v4 route if we have one
 ip 4 route del default || true
@@ -50,21 +59,25 @@ echo "Creating tunnel adapter"
 echo "Bringing up the interface"
 ip link set dev clat up
 echo "Setting MTU to ${TAYGA_MTU}"
-ip link set clat mtu ${TAYGA_MTU}
+ip link set clat mtu "${TAYGA_MTU}"
 ip link set clat txqueuelen "${TAYGA_TXQLEN:-1000}"
 echo "Adding default route"
 ip -4 route add default dev clat
 echo "Adding IPv6 map route"
-ip -6 route add ${TAYGA_MAP6} dev clat
+ip -6 route add "${TAYGA_MAP6}" dev clat
 if [ -n "$TAYGA_GW4" ]; then
     echo "Adding IPv4 map route"
-    ip -4 route add ${TAYGA_MAP4} via ${TAYGA_GW4}
+    ip -4 route add "${TAYGA_MAP4}" via "${TAYGA_GW4}"
 fi
 
 # Start tayga
 echo "Starting tayga"
 # Use debug mode instead of syslog since containers log to stdout
-/app/tayga -c /app/tayga.conf -d
+if id tayga >/dev/null 2>&1; then
+    /app/tayga -c /app/tayga.conf -d -u tayga -g tayga
+else
+    /app/tayga -c /app/tayga.conf -d
+fi
 
 # Delete tunnel adapter on exit
 echo "Deleting tunnel adapter on exit"

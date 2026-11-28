@@ -36,6 +36,7 @@ TAYGA_ADDR6="${TAYGA_ADDR6:-fc68::2}"
 TAYGA_WORKERS="${TAYGA_WORKERS:-3}"
 TAYGA_OFFLOAD="${TAYGA_OFFLOAD:-auto}"
 TAYGA_OFFLINK_MTU="${TAYGA_OFFLINK_MTU:-1280}"
+TAYGA_WKPF_STRICT="${TAYGA_WKPF_STRICT:-true}"
 DNS64_UPSTREAM="${DNS64_UPSTREAM:-1.1.1.1,8.8.8.8}"
 DNS64_DNSSEC="${DNS64_DNSSEC:-validate}"
 TRUST_ANCHOR_FILE="${DNS64_TRUST_ANCHOR_FILE:-/usr/share/dnssec-root/trusted-key.key}"
@@ -43,6 +44,42 @@ DATA_DIR="${TAYGA_DATA_DIR:-/var/lib/tayga}"
 
 validate_uint "TAYGA_WORKERS" "$TAYGA_WORKERS"
 validate_uint "TAYGA_OFFLINK_MTU" "$TAYGA_OFFLINK_MTU"
+
+validate_token() {
+  var_name=$1
+  var_val=$2
+  case "$var_val" in
+    ''|*[!0-9a-fA-F:./]*)
+      echo "ERROR: $var_name contains invalid characters: '$var_val'" >&2
+      exit 64
+      ;;
+  esac
+}
+validate_token "TAYGA_PREF64" "$TAYGA_PREF64"
+case "$TAYGA_PREF64" in */32|*/40|*/48|*/56|*/64|*/96) ;; *)
+  echo "ERROR: TAYGA_PREF64 must use prefix length 32, 40, 48, 56, 64, or 96 (got '$TAYGA_PREF64')" >&2
+  exit 64 ;; esac
+case "$TAYGA_POOL4" in ''|*[!0-9./]*|*//*)
+  echo "ERROR: Invalid TAYGA_POOL4 '$TAYGA_POOL4'" >&2; exit 64 ;; esac
+case "$TAYGA_POOL4" in */*) ;; *)
+  echo "ERROR: TAYGA_POOL4 must include a prefix length (got '$TAYGA_POOL4')" >&2; exit 64 ;; esac
+case "$TAYGA_ADDR4" in ''|*[!0-9.]*)
+  echo "ERROR: Invalid TAYGA_ADDR4 '$TAYGA_ADDR4'" >&2; exit 64 ;; esac
+case "$TAYGA_ADDR6" in ''|*[!0-9a-fA-F:]*)
+  echo "ERROR: Invalid TAYGA_ADDR6 '$TAYGA_ADDR6'" >&2; exit 64 ;; esac
+case "$TAYGA_ADDR6" in *:*) ;; *)
+  echo "ERROR: Invalid TAYGA_ADDR6 '$TAYGA_ADDR6'" >&2; exit 64 ;; esac
+case "$DATA_DIR" in /*) ;; *) echo "ERROR: TAYGA_DATA_DIR must be absolute" >&2; exit 64 ;; esac
+case "$DATA_DIR" in *[!a-zA-Z0-9_./+-]*) echo "ERROR: Invalid TAYGA_DATA_DIR '$DATA_DIR'" >&2; exit 64 ;; esac
+case "$TAYGA_RUNTIME_DIR" in /*) ;; *) echo "ERROR: TAYGA_RUNTIME_DIR must be absolute" >&2; exit 64 ;; esac
+case "$TAYGA_RUNTIME_DIR" in *[!a-zA-Z0-9_./+-]*) echo "ERROR: Invalid TAYGA_RUNTIME_DIR '$TAYGA_RUNTIME_DIR'" >&2; exit 64 ;; esac
+case "$TAYGA_WKPF_STRICT" in
+  true|false|yes|no) ;;
+  *)
+    echo "ERROR: TAYGA_WKPF_STRICT must be true, false, yes, or no (got '$TAYGA_WKPF_STRICT')" >&2
+    exit 64
+    ;;
+esac
 
 case "$TAYGA_OFFLOAD" in
   off|tcp|udp|auto) ;;
@@ -79,7 +116,7 @@ workers ${TAYGA_WORKERS}
 offlink-mtu ${TAYGA_OFFLINK_MTU}
 tun-offload ${TAYGA_OFFLOAD}
 data-dir ${DATA_DIR}
-wkpf-strict false
+wkpf-strict ${TAYGA_WKPF_STRICT}
 CONF_EOF
 
 ENABLE_DNS64="${ENABLE_DNS64:-yes}"
@@ -194,8 +231,18 @@ if [ "$ENABLE_DNS64" = "yes" ] || [ "$ENABLE_DNS64" = "true" ]; then
   UNBOUND_PID=$!
 fi
 
+TAYGA_PRIV_ARGS=""
+if [ "$(id -u)" -eq 0 ] && id tayga >/dev/null 2>&1; then
+  chown tayga:tayga "$DATA_DIR"
+  chmod 0700 "$DATA_DIR"
+  chgrp tayga "$TAYGA_RUNTIME_DIR"
+  chmod 0775 "$TAYGA_RUNTIME_DIR"
+  TAYGA_PRIV_ARGS="-u tayga -g tayga"
+fi
+
 echo "==> Starting TAYGA..."
-/usr/sbin/tayga -c "$TAYGA_RUNTIME_DIR/tayga.conf" -d &
+# shellcheck disable=SC2086
+/usr/sbin/tayga -c "$TAYGA_RUNTIME_DIR/tayga.conf" -d $TAYGA_PRIV_ARGS &
 TAYGA_PID=$!
 
 # Monitor child processes; exit with code 1 if either dies

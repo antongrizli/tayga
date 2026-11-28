@@ -1,4 +1,5 @@
 #!/bin/sh
+set -eu
 ## Launch tayga within a container
 
 # Enable Forwarding
@@ -10,9 +11,15 @@ echo 1 > /proc/sys/net/ipv6/conf/all/forwarding
 TAYGA_PREF64="${TAYGA_PREF64:-64:ff9b::/96}"
 TAYGA_POOL4="${TAYGA_POOL4:-192.168.240.0/20}"
 TAYGA_ADDR4="${TAYGA_ADDR4:-192.168.240.1}"
-#Addr6 not set, tayga will choose on its own
-TAYGA_WKPF_STRICT="${TAYGA_WKPF_STRICT:-no}"
+TAYGA_ADDR6="${TAYGA_ADDR6:-fc68::2}"
+TAYGA_WKPF_STRICT="${TAYGA_WKPF_STRICT:-yes}"
 TAYGA_LOG="${TAYGA_LOG:-drop reject icmp self dyn}"
+
+for val in "$TAYGA_PREF64" "$TAYGA_POOL4" "$TAYGA_ADDR4" "$TAYGA_ADDR6"; do
+    case "$val" in *[!0-9a-fA-F:./]*) echo "Invalid address/prefix token: $val" >&2; exit 64 ;; esac
+done
+case "$TAYGA_WKPF_STRICT" in yes|no|true|false) ;; *) echo "Invalid TAYGA_WKPF_STRICT: $TAYGA_WKPF_STRICT" >&2; exit 64 ;; esac
+case "$TAYGA_LOG" in *[!a-zA-Z\ ]*) echo "Invalid TAYGA_LOG: $TAYGA_LOG" >&2; exit 64 ;; esac
 
 # Generate tayga.conf file
 cat << EOF > /app/tayga.conf
@@ -22,6 +29,7 @@ cat << EOF > /app/tayga.conf
 tun-device nat64
 wkpf-strict ${TAYGA_WKPF_STRICT}
 ipv4-addr ${TAYGA_ADDR4}
+ipv6-addr ${TAYGA_ADDR6}
 prefix ${TAYGA_PREF64}
 dynamic-pool ${TAYGA_POOL4}
 log ${TAYGA_LOG}
@@ -35,13 +43,18 @@ echo "Creating tunnel adapter"
 # Bring up the interface
 echo "Bringing up the interface"
 ip link set dev nat64 up
-ip route add ${TAYGA_POOL4} dev nat64
-ip route add ${TAYGA_PREF64} dev nat64
+ip route add "${TAYGA_POOL4}" dev nat64
+ip route add "${TAYGA_PREF64}" dev nat64
 
 # Start tayga
 echo "Starting tayga"
 # Use debug mode instead of syslog since containers log to stdout
-/app/tayga -c /app/tayga.conf -d
+if id tayga >/dev/null 2>&1; then
+    chown tayga:tayga /app
+    /app/tayga -c /app/tayga.conf -d -u tayga -g tayga
+else
+    /app/tayga -c /app/tayga.conf -d
+fi
 
 # Delete tunnel adapter on exit
 echo "Deleting tunnel adapter on exit"

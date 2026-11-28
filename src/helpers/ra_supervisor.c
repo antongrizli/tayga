@@ -318,6 +318,102 @@ RA_TESTABLE void remove_stale_snapshots(const char *config)
 #define RA_INITIAL_ATTEMPTS 3
 #define RA_SOLICIT_INTERVAL 4
 #define RA_SOLICIT_CAP 3600
+#define RA_MAX_TRUSTED_ROUTERS 4
+#define RA_MIN_SWITCH_INTERVAL 5
+
+struct reserved_v6 {
+    struct in6_addr addr;
+    int plen;
+};
+
+__attribute__((unused)) static int router_is_trusted(const struct in6_addr *router,
+                             const struct in6_addr *trusted, size_t n_trusted)
+{
+    for (size_t i = 0; i < n_trusted; i++)
+        if (!memcmp(router, &trusted[i], sizeof(*router)))
+            return 1;
+    return 0;
+}
+
+static int parse_v6_cidr(const char *spec, struct in6_addr *addr, int *plen)
+{
+    if (!spec || !*spec || !addr || !plen)
+        return -1;
+    char buf[128];
+    if (snprintf(buf, sizeof(buf), "%s", spec) >= (int)sizeof(buf))
+        return -1;
+    char *slash = strchr(buf, '/');
+    int pl = 128;
+    if (slash) {
+        *slash = '\0';
+        char *end = NULL;
+        long v = strtol(slash + 1, &end, 10);
+        if (!slash[1] || !end || *end != '\0' || v < 0 || v > 128)
+            return -1;
+        pl = (int)v;
+    }
+    if (inet_pton(AF_INET6, buf, addr) != 1)
+        return -1;
+    *plen = pl;
+    return 0;
+}
+
+#if !defined(PREF64_NO_MAIN) && (defined(__linux__) || defined(__FreeBSD__))
+static int prefix_overlaps(const struct in6_addr *a, int alen, const struct in6_addr *b, int blen)
+{
+    int common = alen < blen ? alen : blen;
+    int full = common / 8;
+    int rem = common % 8;
+    if (full > 0 && memcmp(a->s6_addr, b->s6_addr, (size_t)full) != 0)
+        return 0;
+    if (rem > 0) {
+        uint8_t mask = (uint8_t)(0xffu << (8 - rem));
+        if ((a->s6_addr[full] & mask) != (b->s6_addr[full] & mask))
+            return 0;
+    }
+    return 1;
+}
+
+static int prefix_hits_reserved(const struct in6_addr *p, int plen,
+                                const struct reserved_v6 *res, size_t n_res)
+{
+    for (size_t i = 0; i < n_res; i++)
+        if (prefix_overlaps(p, plen, &res[i].addr, res[i].plen))
+            return 1;
+    return 0;
+}
+
+static int is_tayga_cmd(const char *cmd)
+{
+    if (!cmd)
+        return 0;
+    const char *base = strrchr(cmd, '/');
+    base = base ? base + 1 : cmd;
+    return !strcmp(base, "tayga");
+}
+
+static int validate_snapshot_with_tayga(const char *cmd, const char *snap_path)
+{
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (!pid) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
+        execlp(cmd, cmd, "--check-config", "--config", snap_path, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR)
+            return -1;
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+}
+#endif
 
 /* Control-plane supervisor. The configured file stays unchanged; each child
  * reads a private snapshot with the currently advertised translation prefix.
@@ -327,6 +423,8 @@ int supervise_ra(int argc, char **argv)
 {
     const char *controller = NULL, *runtime_dir = NULL, *initial_prefix = NULL;
     long initial_lifetime = 0;
+    struct in6_addr trusted_routers[RA_MAX_TRUSTED_ROUTERS];
+    size_t n_trusted = 0;
     int command = 0;
     if (argc < 5)
         return 2;
@@ -344,6 +442,14 @@ int supervise_ra(int argc, char **argv)
         else if (!strcmp(argv[i], "--runtime-dir")) runtime_dir = argv[++i];
         else if (!strcmp(argv[i], "--initial-prefix")) initial_prefix = argv[++i];
         else if (!strcmp(argv[i], "--initial-lifetime")) initial_lifetime = atol(argv[++i]);
+        else if (!strcmp(argv[i], "--trusted-router")) {
+            struct in6_addr raddr;
+            if (n_trusted >= RA_MAX_TRUSTED_ROUTERS ||
+                inet_pton(AF_INET6, argv[++i], &raddr) != 1 ||
+                !IN6_IS_ADDR_LINKLOCAL(&raddr))
+                return 2;
+            trusted_routers[n_trusted++] = raddr;
+        }
         else return 2;
     }
     if (!command || command >= argc)
@@ -354,12 +460,30 @@ int supervise_ra(int argc, char **argv)
     if (!in) return 1;
     char line[1024], iface[IF_NAMESIZE] = "", configured[INET6_ADDRSTRLEN + 8] = "";
     int nat66 = 0;
+    struct reserved_v6 reserved[16];
+    size_t n_reserved = 0;
     while (fgets(line, sizeof(line), in)) {
         char value[IF_NAMESIZE];
+        char key[64], tok1[128], tok2[128];
         if (sscanf(line, "# installer-pref64-interface %15s", value) == 1)
             snprintf(iface, sizeof(iface), "%s", value);
         if (sscanf(line, "# installer-clat-address-mode %15s", value) == 1 && !strcmp(value, "nat66")) nat66 = 1;
+        if (sscanf(line, "# installer-pref64-router %127s", tok1) == 1 && n_trusted < RA_MAX_TRUSTED_ROUTERS) {
+            struct in6_addr raddr;
+            if (inet_pton(AF_INET6, tok1, &raddr) == 1 && IN6_IS_ADDR_LINKLOCAL(&raddr))
+                trusted_routers[n_trusted++] = raddr;
+        }
         (void)sscanf(line, "prefix %53s", configured);
+        if (n_reserved < 16 && sscanf(line, "%63s %127s %127s", key, tok1, tok2) >= 2) {
+            if (!strcmp(key, "ipv6-addr")) {
+                if (parse_v6_cidr(tok1, &reserved[n_reserved].addr, &reserved[n_reserved].plen) == 0)
+                    n_reserved++;
+            } else if (!strcmp(key, "map")) {
+                if (sscanf(line, "%63s %127s %127s", key, tok1, tok2) == 3 &&
+                    parse_v6_cidr(tok2, &reserved[n_reserved].addr, &reserved[n_reserved].plen) == 0)
+                    n_reserved++;
+            }
+        }
     }
     int read_failed = ferror(in);
     fclose(in);
@@ -394,11 +518,14 @@ int supervise_ra(int argc, char **argv)
     struct ra_table table;
     ra_table_init(&table);
     time_t started = mono_seconds_now();
+    struct in6_addr prov_prefix;
+    int prov_plen = 0;
     if (initial_prefix && initial_lifetime > 0) {
-        struct in6_addr p;
-        int pl;
-        if (parse_prefix_spec(initial_prefix, &p, &pl) == 0 && is_valid_pref64_prefix(&p, pl))
-            ra_table_add_provisional(&table, &p, pl, (uint32_t)initial_lifetime, started);
+        if (parse_prefix_spec(initial_prefix, &prov_prefix, &prov_plen) == 0 &&
+            is_valid_pref64_prefix(&prov_prefix, prov_plen))
+            ra_table_add_provisional(&table, &prov_prefix, prov_plen, (uint32_t)initial_lifetime, started);
+        else
+            prov_plen = 0;
     }
     /* The prefix the host network (NAT66 firewall) was built for. */
     struct in6_addr net_prefix;
@@ -411,7 +538,7 @@ int supervise_ra(int argc, char **argv)
     struct in6_addr active;
     memset(&active, 0, sizeof(active));
     int active_len = 0, result = 1, ever_started = 0, rs_sent = 1;
-    time_t next_rs = started + RA_SOLICIT_INTERVAL;
+    time_t next_rs = started + RA_SOLICIT_INTERVAL, last_switch = 0;
     long rs_interval = RA_SOLICIT_INTERVAL;
     while (!dns64_stop) {
         if (child > 0) {
@@ -437,12 +564,32 @@ int supervise_ra(int argc, char **argv)
         ssize_t ra_len = receive_ra(ra_fd, ifindex, 500, ra, sizeof(ra), &router);
         time_t now = mono_seconds_now();
         if (ra_len > 0) {
-            struct ra_option opts[RA_MAX_OPTIONS];
-            int count = parse_ra_pref64_all(ra, (size_t)ra_len, opts, RA_MAX_OPTIONS);
-            if (count > 0) {
-                ra_table_apply(&table, &router, opts, count, now);
-                rs_interval = RA_SOLICIT_INTERVAL;
-                next_rs = now + (long)RA_SOLICIT_INTERVAL;
+            int r_trusted = router_is_trusted(&router, trusted_routers, n_trusted);
+            if (n_trusted > 0 && !r_trusted) {
+                fprintf(stderr, "Ignoring RA PREF64 from untrusted router\n");
+            } else {
+                uint16_t router_life = (ra_len >= 8) ? (uint16_t)((ra[6] << 8) | ra[7]) : 0;
+                struct ra_option opts[RA_MAX_OPTIONS];
+                int count = parse_ra_pref64_all(ra, (size_t)ra_len, opts, RA_MAX_OPTIONS);
+                if (count > 0) {
+                    int valid = 0;
+                    for (int i = 0; i < count; i++) {
+                        if (opts[i].life > 0 && router_life == 0 && !r_trusted) {
+                            fprintf(stderr, "Ignoring RA PREF64 from non-default router (Router Lifetime = 0)\n");
+                            continue;
+                        }
+                        if (opts[i].life > 0 && prefix_hits_reserved(&opts[i].prefix, opts[i].plen, reserved, n_reserved)) {
+                            fprintf(stderr, "Ignoring RA PREF64 option overlapping configured address\n");
+                            continue;
+                        }
+                        opts[valid++] = opts[i];
+                    }
+                    if (valid > 0) {
+                        ra_table_apply(&table, &router, opts, valid, now);
+                        rs_interval = RA_SOLICIT_INTERVAL;
+                        next_rs = now + (long)RA_SOLICIT_INTERVAL;
+                    }
+                }
             }
         }
         ra_table_expire(&table, now);
@@ -459,6 +606,7 @@ int supervise_ra(int argc, char **argv)
             stop_ra_child(child);
             child = -1;
             active_len = 0;
+            ra_table_set_active(&table, NULL, 0);
             retract_active_prefix(runtime_dir);
             if (!have) {
                 fprintf(stderr, "PREF64 withdrawn or expired; translator stopped, soliciting a new RA\n");
@@ -469,6 +617,8 @@ int supervise_ra(int argc, char **argv)
         if (dns64_stop) break;
 
         if (child < 0 && have) {
+            if (ever_started && last_switch && now < last_switch + RA_MIN_SWITCH_INTERVAL)
+                continue;
             /* A prefix-dependent firewall must change while no translator runs. */
             int change_network = 0;
             if (nat66) {
@@ -497,6 +647,20 @@ int supervise_ra(int argc, char **argv)
             if (fclose(in)) failed = 1;
             if (fclose(out)) failed = 1;
             if (failed || replaced != 1) break;
+            if (is_tayga_cmd(argv[command]) && validate_snapshot_with_tayga(argv[command], snapshot) != 0) {
+                fprintf(stderr, "Rejected advertised PREF64 %s/%d: invalid translator configuration\n", text, pick_len);
+                for (int i = 0; i < RA_CANDIDATES; i++) {
+                    if (table.c[i].used && table.c[i].plen == pick_len &&
+                        !memcmp(&table.c[i].prefix, &pick, sizeof(pick)))
+                        table.c[i].used = 0;
+                }
+                if (!ever_started && prov_plen > 0 && now < started + (time_t)initial_lifetime &&
+                    (prov_plen != pick_len || memcmp(&prov_prefix, &pick, sizeof(pick)))) {
+                    time_t rem = (started + (time_t)initial_lifetime) - now;
+                    ra_table_add_provisional(&table, &prov_prefix, prov_plen, (uint32_t)rem, now);
+                }
+                continue;
+            }
             if (change_network) {
                 /* down uses the existing undo journal, including the actual live
                  * prefix. up validates the snapshot and rolls back partial setup.
@@ -524,7 +688,10 @@ int supervise_ra(int argc, char **argv)
                 _exit(127);
             }
             active = pick; active_len = pick_len;
+            ra_table_set_active(&table, &active, active_len);
+            last_switch = now;
             ever_started = 1;
+            fprintf(stderr, "PREF64 active prefix set to %s/%d\n", text, active_len);
             publish_active_prefix(runtime_dir, &active, active_len);
             rs_interval = RA_SOLICIT_INTERVAL;
             next_rs = now + (long)RA_SOLICIT_INTERVAL;
@@ -564,6 +731,8 @@ int supervise_ra(int argc, char **argv)
 #else
     (void)iface; (void)configured; (void)nat66; (void)controller;
     (void)runtime_dir; (void)initial_prefix; (void)initial_lifetime;
+    (void)trusted_routers;
+    (void)n_trusted;
 #ifndef PREF64_NO_MAIN
     (void)supervisor_signal;
 #endif

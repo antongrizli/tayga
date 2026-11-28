@@ -276,8 +276,9 @@ static void print_usage(const char *prog)
     fprintf(stderr, "  -s <server>        DNS server to query directly (IPv4 or IPv6)\n");
     fprintf(stderr, "  -t <timeout>       Query timeout in seconds (default: 3)\n");
     fprintf(stderr, "  -d <domain>        Domain to query (default: ipv4only.arpa)\n");
-    fprintf(stderr, "  -c, --check <ip>   Directly test IPv6 address without DNS lookup\n");
-    fprintf(stderr, "  -p, --public       Probe public NAT64 gateways and select lowest RTT\n");
+    fprintf(stderr, "  -c, --check <ip>          Directly test IPv6 address without DNS lookup\n");
+    fprintf(stderr, "  -p, --public              Probe public NAT64 gateways and select lowest RTT\n");
+    fprintf(stderr, "      --allow-public-fallback  Allow probing public gateways if local DNS64 fails\n");
     fprintf(stderr, "  --supervise-ra CONFIG [--network-controller PATH] -- COMMAND...  Renew RA prefix and supervise translator\n");
     fprintf(stderr, "  -i <ifname>        Try RFC 8781 (PREF64 in Router Advertisements) on this interface first\n");
     fprintf(stderr, "  --ra-only          With -i: do not fall back to RFC 7050 when no RA PREF64 is found\n");
@@ -318,10 +319,6 @@ static int discover_public_pref64_parallel(const char *domain, int timeout_sec,
 
     uint8_t packet[512];
     memset(packet, 0, 12);
-    uint16_t tx_id;
-    if (random_txid(&tx_id) < 0) return -1;
-    packet[0] = (uint8_t)(tx_id >> 8);
-    packet[1] = (uint8_t)tx_id;
     packet[2] = 0x01; packet[3] = 0x00; /* RD=1 */
     packet[4] = 0x00; packet[5] = 0x01; /* QDCOUNT=1 */
     packet[11] = 1; /* ARCOUNT=1 */
@@ -341,16 +338,23 @@ static int discover_public_pref64_parallel(const char *domain, int timeout_sec,
         num_servers++;
 
     int fds[16];
+    uint16_t tx_ids[16];
     struct pollfd pfds[16];
     struct timespec start_times[16];
     struct addrinfo *res_list[16];
 
     for (size_t i = 0; i < num_servers && i < 16; i++) {
         fds[i] = -1;
+        tx_ids[i] = 0;
         pfds[i].fd = -1;
         pfds[i].events = POLLIN;
         pfds[i].revents = 0;
         res_list[i] = NULL;
+
+        if (random_txid(&tx_ids[i]) < 0)
+            continue;
+        packet[0] = (uint8_t)(tx_ids[i] >> 8);
+        packet[1] = (uint8_t)tx_ids[i];
 
         struct addrinfo hints;
         memset(&hints, 0, sizeof(hints));
@@ -416,7 +420,7 @@ static int discover_public_pref64_parallel(const char *domain, int timeout_sec,
 
                 struct in6_addr cand_out;
                 int cand_len = 0;
-                int res = rlen < 12 ? -1 : parse_dns_response(resp, (size_t)rlen, tx_id, domain, &cand_out, &cand_len);
+                int res = rlen < 12 ? -1 : parse_dns_response(resp, (size_t)rlen, tx_ids[i], domain, &cand_out, &cand_len);
                 if (res == 0) {
                     if (verbose) {
                         char pbuf[INET6_ADDRSTRLEN];
@@ -599,6 +603,7 @@ int main(int argc, char **argv)
     int ra_only = 0;
     int timeout_sec = 3;
     int probe_public_only = 0;
+    int allow_public_fallback = 0;
     int verbose = 0;
     int json_output = 0;
 
@@ -643,6 +648,8 @@ int main(int argc, char **argv)
 #endif
         } else if (!strcmp(argv[i], "-p") || !strcmp(argv[i], "--public")) {
             probe_public_only = 1;
+        } else if (!strcmp(argv[i], "--allow-public-fallback")) {
+            allow_public_fallback = 1;
         } else if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--verbose")) {
             verbose = 1;
         } else if (!strcmp(argv[i], "--json")) {
@@ -800,7 +807,7 @@ int main(int argc, char **argv)
         }
     }
 
-    if (!found) {
+    if (!found && (probe_public_only || allow_public_fallback)) {
         if (discover_public_pref64_parallel(domain, timeout_sec, &out, &plen,
                                             winning_server, sizeof(winning_server),
                                             &winning_rtt, verbose) == 0) {

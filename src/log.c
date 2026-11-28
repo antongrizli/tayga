@@ -44,6 +44,9 @@ void slog_impl(int priority, const char *file, const char *line, const char *fun
 	(void)line;
 	(void)func;
 
+	if (priority == LOG_DEBUG && !gcfg.debug_log)
+		return;
+
 	va_start(ap, format);
 	switch (gcfg.log_out) {
         default:

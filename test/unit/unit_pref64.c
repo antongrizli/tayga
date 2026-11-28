@@ -298,6 +298,32 @@ static void test_ra_table(void)
         ra_table_apply(&t, &r, &o, 1, 6000);
     }
     assert(picked(&t, NULL, 0, 6000, "2001:db8:3::", &deadline) && deadline == 6000 + 100 + RA_CANDIDATES + 2);
+
+    /* SEC-02: prefix validation rejects non-/96 WKP & reserved 00xx::, allows RFC 8215. */
+    {
+        struct in6_addr wkp = A6("64:ff9b::"), rfc8215 = A6("64:ff9b:1::"), res00 = A6("10::");
+        assert(is_valid_pref64_prefix(&wkp, 96));
+        assert(!is_valid_pref64_prefix(&wkp, 64));
+        assert(!is_valid_pref64_prefix(&wkp, 48));
+        assert(is_valid_pref64_prefix(&rfc8215, 48));
+        assert(!is_valid_pref64_prefix(&res00, 96));
+    }
+
+    /* SEC-02: active prefix is never evicted by a flood of longer-lived rogue RAs. */
+    ra_table_init(&t);
+    struct ra_option short_active = { .prefix = a, .plen = 96, .life = 60 };
+    ra_table_apply(&t, &r1, &short_active, 1, 7000);
+    ra_table_set_active(&t, &a, 96);
+    for (int i = 1; i <= RA_CANDIDATES + 6; i++) {
+        struct in6_addr rogue = A6("fe80::200");
+        struct in6_addr rp = A6("2001:db8:f000::");
+        rogue.s6_addr[15] = (uint8_t)i;
+        rp.s6_addr[11] = (uint8_t)i;
+        struct ra_option ro = { .prefix = rp, .plen = 96, .life = 65528 };
+        ra_table_apply(&t, &rogue, &ro, 1, 7001);
+    }
+    assert(picked(&t, &a, 96, 7001, "2001:db8:1::", NULL));
+    ra_table_set_active(&t, NULL, 0);
     printf("PASS: PREF64 candidate table keeps the active prefix until it is gone\n");
 }
 
@@ -568,6 +594,10 @@ int main(void)
         assert(supervise_ra(7, rel_rt_argv) == 2);
         char *missing_cfg_argv[] = { "pref64-discover", "--supervise-ra", "/tmp/nonexistent_tayga_ra.conf", "--", "true" };
         assert(supervise_ra(5, missing_cfg_argv) == 1);
+        char *bad_router_argv[] = { "pref64-discover", "--supervise-ra", "/etc/tayga.conf", "--trusted-router", "2001:db8::1", "--", "true" };
+        assert(supervise_ra(7, bad_router_argv) == 2);
+        char *bad_router2_argv[] = { "pref64-discover", "--supervise-ra", "/etc/tayga.conf", "--trusted-router", "not-an-ip", "--", "true" };
+        assert(supervise_ra(7, bad_router2_argv) == 2);
         printf("PASS: ra_supervisor helpers and CLI argument validation\n");
     }
 #endif

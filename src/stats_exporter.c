@@ -183,6 +183,25 @@ void telemetry_prepare_dir(const char *path)
 	remove_stale_status_tmp(fd);
 }
 
+void telemetry_close_dirs(void)
+{
+	if (g_status_dirfd >= 0) {
+		close(g_status_dirfd);
+		g_status_dirfd = -1;
+	}
+	if (g_metrics_dirfd >= 0) {
+		close(g_metrics_dirfd);
+		g_metrics_dirfd = -1;
+	}
+	if (g_info_dirfd >= 0) {
+		close(g_info_dirfd);
+		g_info_dirfd = -1;
+	}
+	g_status_base[0] = '\0';
+	g_metrics_base[0] = '\0';
+	g_info_base[0] = '\0';
+}
+
 /* Same preparation for the metrics destination (gcfg.metrics_path). */
 static void prepare_metrics_dir(void)
 {
@@ -379,6 +398,7 @@ void stats_write_json(const char *path, const char *state)
 	char ip6_buf[INET6_ADDRSTRLEN] = "none";
 	char prefix_buf[INET6_ADDRSTRLEN + 8] = "none";
 
+	pthread_mutex_lock(&gcfg.map_mutex);
 	if (gcfg.local_addr4.s_addr)
 		inet_ntop(AF_INET, &gcfg.local_addr4, ip4_buf, sizeof(ip4_buf));
 	if (!IN6_IS_ADDR_UNSPECIFIED(&gcfg.local_addr6))
@@ -386,7 +406,6 @@ void stats_write_json(const char *path, const char *state)
 
 	struct list_head *entry;
 	if (gcfg.map6_list.next && gcfg.map6_list.prev) {
-		if (!gcfg.maps_immutable) pthread_mutex_lock(&gcfg.map_mutex);
 		list_for_each(entry, &gcfg.map6_list) {
 			struct map6 *m6 = list_entry(entry, struct map6, list);
 			if (m6->type == MAP_TYPE_RFC6052) {
@@ -396,17 +415,15 @@ void stats_write_json(const char *path, const char *state)
 				break;
 			}
 		}
-		if (!gcfg.maps_immutable) pthread_mutex_unlock(&gcfg.map_mutex);
 	}
+	pthread_mutex_unlock(&gcfg.map_mutex);
 
 	const char *offload_str = tun_offload_name(gcfg.tun_offload);
 
 	time_t wall_now = time(NULL);
 
 	uint32_t active_map = 0, dormant_map = 0, free_addr = 0;
-	if (gcfg.dynamic_pool) {
-		dynamic_get_stats(gcfg.dynamic_pool, &active_map, &dormant_map, &free_addr);
-	}
+	dynamic_get_stats(&active_map, &dormant_map, &free_addr);
 
 	struct tayga_stats s;
 	stats_get_snapshot(&s);
@@ -606,8 +623,7 @@ void stats_write_prometheus(const char *path)
 	struct tayga_stats s;
 	stats_get_snapshot(&s);
 	uint32_t active_map = 0, dormant_map = 0, free_addr = 0;
-	if (gcfg.dynamic_pool)
-		dynamic_get_stats(gcfg.dynamic_pool, &active_map, &dormant_map, &free_addr);
+	dynamic_get_stats(&active_map, &dormant_map, &free_addr);
 	long uptime = (long)(tayga_mono_sec() - g_stats_start_mono);
 	if (uptime < 0) uptime = 0;
 	uint64_t snap_seq = atomic_fetch_add_explicit(&g_stats_snapshot_seq, 1, memory_order_relaxed) + 1;

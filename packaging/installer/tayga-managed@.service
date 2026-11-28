@@ -34,11 +34,20 @@ RestartSec=2
 # change routes, nftables, resolver files and sysctl, so ProtectSystem/
 # ProtectKernelTunables are deliberately not set here).
 NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_CHROOT
+ProtectHome=true
+PrivateTmp=true
 ProtectHostname=true
 ProtectKernelModules=true
 ProtectKernelLogs=true
 ProtectControlGroups=true
 RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+UMask=0027
 
 [Install]
 WantedBy=multi-user.target

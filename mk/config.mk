@@ -3,8 +3,13 @@ TOPDIR := $(realpath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 
 # Default compiler flags
 CC ?= gcc
-CFLAGS ?= -Wall -O2
+CFLAGS ?= -Wall -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security
+UNAME_S := $(shell uname -s 2>/dev/null)
+ifeq ($(UNAME_S),Darwin)
 LDFLAGS ?= -flto=auto
+else
+LDFLAGS ?= -flto=auto -Wl,-z,relro,-z,now,-z,noexecstack
+endif
 LDLIBS := -lpthread
 
 ifeq ($(WITH_URING),1)

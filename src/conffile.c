@@ -676,6 +676,9 @@ static int config_dynamic_pool(int ln, int arg_count, char **args)
 
 	pool->free_head.addr = ntohl(m4->addr.s_addr);
 	pool->free_head.count = UINT32_MAX >> m4->prefix_len;
+	pool->free_count = pool->free_head.count;
+	pool->scan_exhausted = 0;
+	pool->last_exhaust_log = 0;
 	INIT_LIST_HEAD(&pool->free_head.list);
 	list_add(&pool->free_head.list, &pool->free_list);
 
@@ -726,7 +729,11 @@ static int config_data_dir(int ln, int arg_count, char **args)
 		slog(LOG_CRIT, "Error: data-dir must be an absolute path\n");
 		return ERROR_REJECT;
 	}
-	strcpy(cfg_target->data_dir, args[0]);
+	if (snprintf(cfg_target->data_dir, sizeof(cfg_target->data_dir),
+				"%s", args[0]) >= (int)sizeof(cfg_target->data_dir)) {
+		slog(LOG_CRIT, "Error: data-dir path too long on line %d\n", ln);
+		return ERROR_REJECT;
+	}
 	return ERROR_NONE;
 }
 
@@ -740,7 +747,11 @@ static int config_map_file(int ln, int arg_count, char **args)
 				"%d\n", ln);
 		return ERROR_REJECT;
 	}
-	strcpy(cfg_target->map_file, args[0]);
+	if (snprintf(cfg_target->map_file, sizeof(cfg_target->map_file),
+				"%s", args[0]) >= (int)sizeof(cfg_target->map_file)) {
+		slog(LOG_CRIT, "Error: map-file path too long on line %d\n", ln);
+		return ERROR_REJECT;
+	}
 	return ERROR_NONE;
 }
 
@@ -969,7 +980,7 @@ void config_free(void)
 		}
 	}
 	if (cfg_target->dynamic_pool) {
-		free(cfg_target->dynamic_pool);
+		dynamic_free_pool(cfg_target->dynamic_pool);
 		cfg_target->dynamic_pool = NULL;
 	}
 	if (cfg_target->tun_ip4_list.next && cfg_target->tun_ip4_list.next != &cfg_target->tun_ip4_list) {
@@ -1336,6 +1347,10 @@ int config_reload(const char *conffile)
 	pthread_mutex_lock(&gcfg.map_mutex);
 	pthread_mutex_lock(&gcfg.cache_mutex);
 
+	/* Report ageouts before mutating maps/dynamic_pool so find_map4() can
+	 * clear d->cache_entry on every live dynamic lease. */
+	addrmap_flush_cache_locked();
+
 	move_list_entries(&old_map4, &gcfg.map4_list);
 	move_list_entries(&old_map6, &gcfg.map6_list);
 
@@ -1346,7 +1361,7 @@ int config_reload(const char *conffile)
 		/* Keep existing dynamic pool and its active leases. */
 		keep_pool = 1;
 		list_del(&staged.dynamic_pool->map4.list);
-		free(staged.dynamic_pool);
+		dynamic_free_pool(staged.dynamic_pool);
 		staged.dynamic_pool = NULL;
 		list_del(&gcfg.dynamic_pool->map4.list);
 		insert_map4_to(&staged.map4_list, &gcfg.dynamic_pool->map4, NULL);
@@ -1362,20 +1377,18 @@ int config_reload(const char *conffile)
 	move_list_entries(&gcfg.map4_list, &staged.map4_list);
 	move_list_entries(&gcfg.map6_list, &staged.map6_list);
 	if (keep_pool) {
-		list_for_each_safe(entry, next, &old_map4) {
-			struct map4 *m = list_entry(entry, struct map4, list);
-			if (m->type == MAP_TYPE_DYNAMIC_HOST) {
-				list_del(entry);
-				insert_map4_to(&gcfg.map4_list, m, NULL);
+		list_for_each_safe(entry, next, &gcfg.dynamic_pool->mapped_list) {
+			struct map_dynamic *d = list_entry(entry, struct map_dynamic, list);
+			list_del(&d->map4.list);
+			list_del(&d->map6.list);
+			if (insert_map4_to(&gcfg.map4_list, &d->map4, NULL) < 0 ||
+			    insert_map6_to(&gcfg.map6_list, &d->map6, NULL) < 0) {
+				list_del(&d->map4.list);
+				list_del(&d->map6.list);
+				dynamic_evict_lease(gcfg.dynamic_pool, d);
 			}
 		}
-		list_for_each_safe(entry, next, &old_map6) {
-			struct map6 *m = list_entry(entry, struct map6, list);
-			if (m->type == MAP_TYPE_DYNAMIC_HOST) {
-				list_del(entry);
-				insert_map6_to(&gcfg.map6_list, m, NULL);
-			}
-		}
+		gcfg.dynamic_pool->scan_exhausted = 0;
 	}
 
 	gcfg.local_addr4 = staged.local_addr4;
@@ -1394,13 +1407,6 @@ int config_reload(const char *conffile)
 	gcfg.max_commit_delay = staged.max_commit_delay;
 	memcpy(gcfg.map_file, staged.map_file, sizeof(gcfg.map_file));
 
-	list_for_each_safe(entry, next, &gcfg.cache_active) {
-		struct cache_entry *c = list_entry(entry, struct cache_entry, list);
-		list_del(&c->hash4);
-		list_del(&c->hash6);
-		list_add(&c->list, &gcfg.cache_pool);
-	}
-	addrmap_invalidate_front();
 	if (gcfg.maps_immutable)
 		addrmap_build_index();
 
@@ -1429,7 +1435,7 @@ int config_reload(const char *conffile)
 			list_del(&m->list);
 		}
 	}
-	free(old_pool_to_free);
+	dynamic_free_pool(old_pool_to_free);
 	cfg_target = &staged;
 	config_free();
 	cfg_target = &gcfg;
