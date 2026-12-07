@@ -1690,8 +1690,10 @@ static void test_config_reload_dynamic_pool(void) {
           "dynamic-pool 192.0.2.128/25\n", fd);
     fclose(fd);
 
+    getenv_case = 1;
     expect(config_read(conffile) == 0, "Dynamic reload initial read");
     expect(config_validate() == 0, "Dynamic reload initial validate");
+    expectl(getenv_case, 0, "Dynamic reload Getenv Called");
     expect(create_cache() == 0, "Create cache for dynamic reload test");
 
     /* Assign a dynamic lease and link a cached entry with CACHE_F_REP_AGEOUT */
@@ -1706,7 +1708,9 @@ static void test_config_reload_dynamic_pool(void) {
     dyn->cache_entry->last_use = 4242;
 
     /* 1. Reload keeping same dynamic-pool: cache flushes & clears d->cache_entry */
+    getenv_case = 1;
     expect(config_reload(conffile) == 0, "Reload keeping dynamic-pool succeeds");
+    expectl(getenv_case, 0, "Dynamic reload Getenv Called");
     expect(dyn->cache_entry == NULL, "SEC-03: d->cache_entry cleared via report_ageout on reload");
     expectl(dyn->last_use, 4242, "SEC-03: d->last_use preserved from cache entry");
     expect(list_empty(&gcfg.cache_active), "Active cache empty after reload");
@@ -1723,7 +1727,9 @@ static void test_config_reload_dynamic_pool(void) {
                 "dynamic-pool 192.0.2.128/25\n"
                 "map %s 2001:db8::9999\n", mapped4_str);
     fclose(fd);
+    getenv_case = 1;
     expect(config_reload(conffile) == 0, "Reload with colliding static map succeeds");
+    expectl(getenv_case, 0, "Dynamic reload Getenv Called");
     uint32_t mapped_cnt = 99, dormant_cnt = 99, free_cnt = 0;
     dynamic_get_stats(&mapped_cnt, &dormant_cnt, &free_cnt);
     expectl(mapped_cnt, 0, "SEC-03: conflicting dynamic lease evicted cleanly");
@@ -1738,7 +1744,9 @@ static void test_config_reload_dynamic_pool(void) {
           "prefix 64:ff9b::/96\n"
           "dynamic-pool 192.0.2.64/26\n", fd);
     fclose(fd);
+    getenv_case = 1;
     expect(config_reload(conffile) == 0, "Reload with new dynamic-pool CIDR succeeds");
+    expectl(getenv_case, 0, "Dynamic reload Getenv Called");
     dynamic_get_stats(&mapped_cnt, &dormant_cnt, &free_cnt);
     expectl(mapped_cnt, 0, "Old dynamic leases freed on pool change");
     expectl(free_cnt, 63, "New /26 pool initialized");

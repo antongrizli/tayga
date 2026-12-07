@@ -514,6 +514,8 @@ if [ -n "$old_pkg_explicit" ] && [ -f "$old_pkg_explicit" ]; then
     [ ! -L "$old_pkg_explicit" ] || fail 'Old package archive must not be a symlink'
     old_pkg_archive=$old_pkg_explicit
 elif [ -n "$inst_ver" ]; then
+    # test -O is supported by dash, BusyBox ash and FreeBSD sh.
+    # shellcheck disable=SC3067
     case "$kind" in
         deb)
             c=$(find /var/cache/apt/archives -name "tayga-managed_${inst_ver}*.deb" 2>/dev/null | head -n 1 || :)
