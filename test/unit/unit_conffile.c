@@ -1695,6 +1695,7 @@ static void test_config_reload_dynamic_pool(void) {
     expect(config_validate() == 0, "Dynamic reload initial validate");
     expectl(getenv_case, 0, "Dynamic reload Getenv Called");
     expect(create_cache() == 0, "Create cache for dynamic reload test");
+    void *cache_storage = list_entry(gcfg.cache_pool.next, struct cache_entry, list);
 
     /* Assign a dynamic lease and link a cached entry with CACHE_F_REP_AGEOUT */
     struct in6_addr client6;
@@ -1753,6 +1754,10 @@ static void test_config_reload_dynamic_pool(void) {
 
     unlink(conffile);
     config_free();
+    free(cache_storage);
+    free(gcfg.hash_table4);
+    free(gcfg.hash_table6);
+    gcfg.hash_table4 = gcfg.hash_table6 = NULL;
     pthread_mutex_destroy(&gcfg.cache_mutex);
     pthread_mutex_destroy(&gcfg.map_mutex);
 }
