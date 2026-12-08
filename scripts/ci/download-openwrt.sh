@@ -4,14 +4,18 @@ set -eu
 path=${1#https://downloads.openwrt.org/}
 out=$2
 trap 'rm -f "$out.part"' EXIT
-# Switch servers on stalled or truncated transfers, including curl errors
-# that --retry alone does not handle. Never publish a partial download.
-for host in downloads.openwrt.org mirror-03.infra.openwrt.org downloads.openwrt.org; do
-    echo "Downloading $path from $host"
-    if curl -fsSL --http1.1 --proto '=https' --connect-timeout 15 --max-time 300 \
-        --speed-limit 32768 --speed-time 30 -o "$out.part" "https://$host/$path"; then
-        mv "$out.part" "$out"
-        exit 0
-    fi
+rm -f "$out.part"
+# Keep downloaded bytes across stalls. The SDK archives exceed 200 MiB.
+for round in 1 2; do
+    for host in downloads.openwrt.org mirrors.tuna.tsinghua.edu.cn/openwrt \
+        mirror-03.infra.openwrt.org mirrors.ustc.edu.cn/openwrt; do
+        echo "Downloading $path from $host (round $round)"
+        if curl -fsSL --http1.1 --proto '=https' --connect-timeout 15 --max-time 180 \
+            --speed-limit 32768 --speed-time 30 --continue-at - \
+            -o "$out.part" "https://$host/$path"; then
+            mv "$out.part" "$out"
+            exit 0
+        fi
+    done
 done
 exit 1
