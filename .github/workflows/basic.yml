@@ -109,8 +109,8 @@ jobs:
       - name: Download pinned OpenWrt 24.10.8 SDK and rootfs
         run: |
           base=https://downloads.openwrt.org/releases/24.10.8/targets/armsr/armv8
-          curl -fL --retry 3 "$base/openwrt-sdk-24.10.8-armsr-armv8_gcc-13.3.0_musl.Linux-x86_64.tar.zst" -o /tmp/openwrt-sdk.tar.zst
-          curl -fL --retry 3 "$base/openwrt-24.10.8-armsr-armv8-rootfs.tar.gz" -o /tmp/openwrt-rootfs.tar.gz
+          sh scripts/ci/download-openwrt.sh "$base/openwrt-sdk-24.10.8-armsr-armv8_gcc-13.3.0_musl.Linux-x86_64.tar.zst" /tmp/openwrt-sdk.tar.zst
+          sh scripts/ci/download-openwrt.sh "$base/openwrt-24.10.8-armsr-armv8-rootfs.tar.gz" /tmp/openwrt-rootfs.tar.gz
           echo '5f430f5b30c9ea6dc472710356c139abf916b7ebd5de14e108e9cc204f40a2a4  /tmp/openwrt-sdk.tar.zst' | sha256sum -c -
           echo 'eab7e31f508ff0af1d47afc779eb08f237bb0f1cec5014592afe4893a06318a3  /tmp/openwrt-rootfs.tar.gz' | sha256sum -c -
           # Feed packages are not pinned by hash: OpenWrt rebuilds a feed without
@@ -127,8 +127,8 @@ jobs:
             --feed "$release/packages/aarch64_generic/packages" --output /tmp/openwrt-coreutils.ipk
           python3 scripts/ci/openwrt_feed.py fetch --key "$key" --package coreutils-timeout --version 9.7-r1 \
             --feed "$release/packages/aarch64_generic/packages" --output /tmp/openwrt-timeout.ipk
-          curl -fL --retry 3 "$base/openwrt-24.10.8-armsr-armv8-generic-kernel.bin" -o /tmp/openwrt-kernel.bin
-          curl -fL --retry 3 "$base/openwrt-24.10.8-armsr-armv8-generic-squashfs-combined-efi.img.gz" -o /tmp/openwrt-squashfs.img.gz
+          sh scripts/ci/download-openwrt.sh "$base/openwrt-24.10.8-armsr-armv8-generic-kernel.bin" /tmp/openwrt-kernel.bin
+          sh scripts/ci/download-openwrt.sh "$base/openwrt-24.10.8-armsr-armv8-generic-squashfs-combined-efi.img.gz" /tmp/openwrt-squashfs.img.gz
           echo 'ccc97f1598224e73a5f75fb1612c284db037f02fa050d1a18b5b2ee93631e37e  /tmp/openwrt-kernel.bin' | sha256sum -c -
           echo '9013deabf64ddd93bd2039b1b469a595c48201d611a9885afffd050053d063a5  /tmp/openwrt-squashfs.img.gz' | sha256sum -c -
           mkdir -p /tmp/openwrt-sdk /tmp/openwrt-rootfs
@@ -216,19 +216,19 @@ jobs:
       - name: Download pinned OpenWrt 25.12.6 APK inputs
         run: |
           base=https://downloads.openwrt.org/releases/25.12.6/targets/armsr/armv8
-          curl -fL --retry 3 "$base/openwrt-sdk-25.12.6-armsr-armv8_gcc-14.3.0_musl.Linux-x86_64.tar.zst" -o /tmp/apk-sdk.tar.zst
-          curl -fL --retry 3 "$base/openwrt-25.12.6-armsr-armv8-rootfs.tar.gz" -o /tmp/apk-rootfs.tar.gz
-          curl -fL --retry 3 "$base/kmods/6.12.112-1-67e205f26d0458c4d12f1fd315216398/kmod-tun-6.12.112-r1.apk" -o /tmp/kmod-tun.apk
-          curl -fL --retry 3 https://downloads.openwrt.org/releases/25.12.6/packages/aarch64_generic/base/flock-2.41.5-r1.apk -o /tmp/flock.apk
+          sh scripts/ci/download-openwrt.sh "$base/openwrt-sdk-25.12.6-armsr-armv8_gcc-14.3.0_musl.Linux-x86_64.tar.zst" /tmp/apk-sdk.tar.zst
+          sh scripts/ci/download-openwrt.sh "$base/openwrt-25.12.6-armsr-armv8-rootfs.tar.gz" /tmp/apk-rootfs.tar.gz
+          sh scripts/ci/download-openwrt.sh "$base/kmods/6.12.112-1-67e205f26d0458c4d12f1fd315216398/kmod-tun-6.12.112-r1.apk" /tmp/kmod-tun.apk
+          sh scripts/ci/download-openwrt.sh https://downloads.openwrt.org/releases/25.12.6/packages/aarch64_generic/base/flock-2.41.5-r1.apk /tmp/flock.apk
           echo 'cbf3343bc3d6dc6180fc84077b966c13596a79904adaadbfe68409d563b0b596  /tmp/apk-sdk.tar.zst' | sha256sum -c -
           echo '8fcb00eb886d9add37e111a4ec43d47d57aa74742281c6a8f348a7a7ec37edb7  /tmp/apk-rootfs.tar.gz' | sha256sum -c -
           echo 'cf50e6c6a97f086810871daefae92cf18b0f3bc0da89550abd9c6e9887eab7ab  /tmp/kmod-tun.apk' | sha256sum -c -
           echo '8d02f35efa78b15aa380a2028fabc10ef1b8e65b30289b5c0d0a91b223651fc0  /tmp/flock.apk' | sha256sum -c -
-          curl -fL --retry 3 "$base/openwrt-25.12.6-armsr-armv8-generic-kernel.bin" -o /tmp/apk-kernel.bin
-          curl -fL --retry 3 "$base/openwrt-25.12.6-armsr-armv8-generic-squashfs-combined-efi.img.gz" -o /tmp/apk-squashfs.img.gz
+          sh scripts/ci/download-openwrt.sh "$base/openwrt-25.12.6-armsr-armv8-generic-kernel.bin" /tmp/apk-kernel.bin
+          sh scripts/ci/download-openwrt.sh "$base/openwrt-25.12.6-armsr-armv8-generic-squashfs-combined-efi.img.gz" /tmp/apk-squashfs.img.gz
           feed=https://downloads.openwrt.org/releases/25.12.6/packages/aarch64_generic/packages
-          curl -fL --retry 3 "$feed/coreutils-9.9-r2.apk" -o /tmp/coreutils.apk
-          curl -fL --retry 3 "$feed/coreutils-timeout-9.9-r2.apk" -o /tmp/timeout.apk
+          sh scripts/ci/download-openwrt.sh "$feed/coreutils-9.9-r2.apk" /tmp/coreutils.apk
+          sh scripts/ci/download-openwrt.sh "$feed/coreutils-timeout-9.9-r2.apk" /tmp/timeout.apk
           echo '2b9ce48df5536e993ee691339057828488e4a31be9c2bb5d3f6120f1135fcbb0  /tmp/apk-kernel.bin' | sha256sum -c -
           echo 'da639ebe2205532dce3ffacd2e91657c15d0ac77234c26bda1f63efbbd8efba1  /tmp/apk-squashfs.img.gz' | sha256sum -c -
           echo '988d68cb5f3b40b7cb28cf0dd0325b6a545a8aebc1970f22373de4dface62ebd  /tmp/coreutils.apk' | sha256sum -c -
