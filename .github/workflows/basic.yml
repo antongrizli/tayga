@@ -95,7 +95,8 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # ARM emulation, reboots and DHCPv6 tests can take over 30 minutes.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -201,7 +202,8 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # ARM emulation, reboots and DHCPv6 tests can take over 30 minutes.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
