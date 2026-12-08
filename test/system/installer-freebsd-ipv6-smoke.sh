@@ -398,7 +398,7 @@ fault_rc=0
     f_dev=tun64
     f_state="${TAYGA_NET_STATE:-/var/run/tayga}"
     mkdir -p "$f_state"
-    printf 'ifconfig %s destroy\n' "$f_dev" > "$f_state/$f_dev.undo"
+    printf 'bsd_destroy_tun\t%s\t%s\n' "$f_dev" "$f_state/$f_dev.runtime.fault" > "$f_state/$f_dev.undo"
     # Exit with failure before reaching f_active=yes
     exit 42
 ) || fault_rc=$?

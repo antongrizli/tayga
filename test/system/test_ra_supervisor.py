@@ -58,7 +58,7 @@ def emit(prefix, units, device='vr', source='fe80::1'):
         option = bytes([38, 2]) + struct.pack('!H', units << 3)
         option += socket.inet_pton(socket.AF_INET6, prefix)[:12]
         # The IPv6 stack computes the checksum for raw ICMPv6 sockets.
-        ra = struct.pack('!BBHBBHII', 134, 0, 0, 64, 0, 0, 0, 0) + option
+        ra = struct.pack('!BBHBBHII', 134, 0, 0, 64, 0, 1800, 0, 0) + option
         with socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6) as sender:
             sender.bind((source, 0, 0, idx))
             sender.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, idx)
@@ -74,7 +74,7 @@ def emit(prefix, units, device='vr', source='fe80::1'):
     option += socket.inet_pton(socket.AF_INET6, prefix)[:12]
     packet = (Ether(dst='33:33:00:00:00:01') /
               IPv6(src=source, dst='ff02::1', hlim=255) /
-              ICMPv6ND_RA(routerlifetime=0) / Raw(option))
+              ICMPv6ND_RA(routerlifetime=1800) / Raw(option))
     sendp(packet, iface=device, count=2, inter=0.1, verbose=False)
 
 

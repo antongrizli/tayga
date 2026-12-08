@@ -936,7 +936,7 @@ static int drop_privileges(const struct startup_opts *opts)
 	/* Confine and drop privileges BEFORE any thread exists: an error here
 	 * can then abort cleanly, and no thread can retain extra credentials. */
 	if (opts->do_chroot) {
-		char root[512];
+		char root[PATH_MAX];
 		if (!realpath(gcfg.data_dir, root))
 			snprintf(root, sizeof(root), "%s", gcfg.data_dir);
 		/* Never retain open directory FDs pointing outside the chroot. */

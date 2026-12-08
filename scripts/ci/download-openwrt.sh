@@ -1,0 +1,21 @@
+#!/bin/sh
+# Only for release files whose SHA256 is checked by the calling workflow.
+set -eu
+path=${1#https://downloads.openwrt.org/}
+out=$2
+trap 'rm -f "$out.part"' EXIT
+rm -f "$out.part"
+# Keep downloaded bytes across stalls. The SDK archives exceed 200 MiB.
+for round in 1 2; do
+    for host in downloads.openwrt.org mirrors.tuna.tsinghua.edu.cn/openwrt \
+        mirror-03.infra.openwrt.org mirrors.ustc.edu.cn/openwrt; do
+        echo "Downloading $path from $host (round $round)"
+        if curl -fsSL --http1.1 --proto '=https' --connect-timeout 15 --max-time 180 \
+            --speed-limit 32768 --speed-time 30 --continue-at - \
+            -o "$out.part" "https://$host/$path"; then
+            mv "$out.part" "$out"
+            exit 0
+        fi
+    done
+done
+exit 1

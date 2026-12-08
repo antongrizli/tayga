@@ -55,7 +55,7 @@ class OpenWrtPackageTests(unittest.TestCase):
             self.prepare()
 
     @unittest.skipUnless(sys.platform.startswith('linux') and os.geteuid() == 0,
-                         'requires Linux stat and root-owned test directories')
+                         'requires Linux and root-owned test directories')
     def test_managed_dns_only_uses_protected_paths(self):
         runtime = self.sdk / 'tmp'
         runtime.mkdir()
@@ -84,6 +84,7 @@ class OpenWrtPackageTests(unittest.TestCase):
                     *) return 1 ;;
                 esac
             }
+            stat() { return 127; }  # OpenWrt's BusyBox has no stat applet.
             net_dns_up
         ''', 'sh', str(ROOT / 'packaging/openwrt/openwrt-network.sh'),
             str(runtime), str(state), str(hosts)], capture_output=True, text=True,
@@ -104,7 +105,7 @@ class OpenWrtPackageTests(unittest.TestCase):
             self.assertEqual(dropin.stat().st_mode & 0o777, 0o644)
 
     @unittest.skipUnless(sys.platform.startswith('linux') and os.geteuid() == 0,
-                         'requires Linux stat and root-owned test directories')
+                         'requires Linux and root-owned test directories')
     def test_managed_dns_rejects_writable_configuration(self):
         runtime = self.sdk / 'tmp'
         runtime.mkdir()
