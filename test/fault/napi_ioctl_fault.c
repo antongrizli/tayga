@@ -9,19 +9,26 @@
 #include <string.h>
 #include <sys/ioctl.h>
 static int primary=-1;
-int ioctl(int fd, unsigned long request, ...)
+/* glibc and musl use different types for the ioctl request. */
+#ifdef __GLIBC__
+typedef unsigned long ioctl_request_t;
+#else
+typedef int ioctl_request_t;
+#endif
+
+int ioctl(int fd, ioctl_request_t request, ...)
 {
-    static int (*real_ioctl)(int,unsigned long,...);
+    static int (*real_ioctl)(int, ioctl_request_t, ...);
     if(!real_ioctl) real_ioctl=dlsym(RTLD_NEXT,"ioctl");
     va_list ap;va_start(ap,request);unsigned long arg=va_arg(ap,unsigned long);va_end(ap);
     const char *fault=getenv("TAYGA_TEST_NAPI_FAIL");
-    if(fault && request==TUNSETIFF && (((struct ifreq *)arg)->ifr_flags&IFF_NAPI) &&
+    if(fault && request==(ioctl_request_t)TUNSETIFF && (((struct ifreq *)arg)->ifr_flags&IFF_NAPI) &&
        (!strcmp(fault,"unsupported-main") || (!strcmp(fault,"unsupported-worker") && primary>=0))) {
         errno=EOPNOTSUPP;return -1;
     }
     int ret=real_ioctl(fd,request,arg);
-    if(ret==0 && request==TUNSETIFF && primary<0) primary=fd;
-    if(ret==0 && request==TUNGETIFF && fault &&
+    if(ret==0 && request==(ioctl_request_t)TUNSETIFF && primary<0) primary=fd;
+    if(ret==0 && request==(ioctl_request_t)TUNGETIFF && fault &&
        (!strcmp(fault,"unverified-main") || (!strcmp(fault,"unverified-worker") && fd!=primary)))
         ((struct ifreq *)arg)->ifr_flags &= ~IFF_NAPI;
     return ret;

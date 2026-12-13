@@ -31,9 +31,16 @@ static int is_test_tun_fd(int fd)
 	return 0;
 }
 
-int ioctl(int fd, unsigned long request, ...)
+/* glibc and musl use different types for the ioctl request. */
+#ifdef __GLIBC__
+typedef unsigned long ioctl_request_t;
+#else
+typedef int ioctl_request_t;
+#endif
+
+int ioctl(int fd, ioctl_request_t request, ...)
 {
-	static int (*real_ioctl)(int, unsigned long, ...);
+	static int (*real_ioctl)(int, ioctl_request_t, ...);
 	static unsigned int enables;
 	static unsigned int interruptions;
 	va_list ap;
@@ -43,26 +50,26 @@ int ioctl(int fd, unsigned long request, ...)
 	if (!real_ioctl)
 		real_ioctl = dlsym(RTLD_NEXT, "ioctl");
 	const char *fault = getenv("TAYGA_TEST_OFFLOAD_FAIL");
-	if (fault && request == TUNSETIFF && !strcmp(fault, "attach-worker") && tun_fd_count) {
+	if (fault && request == (ioctl_request_t)TUNSETIFF && !strcmp(fault, "attach-worker") && tun_fd_count) {
 		errno = EIO;
 		return -1;
 	}
-	if (fault && request == TUNSETOFFLOAD &&
+	if (fault && request == (ioctl_request_t)TUNSETOFFLOAD &&
 	    ((!strcmp(fault, "eintr-once") && interruptions++ == 0) ||
 	     !strcmp(fault, "eintr-always"))) {
 		errno = EINTR;
 		return -1;
 	}
-	if (fault && request == TUNSETIFF && !strcmp(fault, "vnet") &&
+	if (fault && request == (ioctl_request_t)TUNSETIFF && !strcmp(fault, "vnet") &&
 	    (((struct ifreq *)arg)->ifr_flags & IFF_VNET_HDR)) {
 		errno = EINVAL;
 		return -1;
 	}
-    if (fault && request == TUNGETVNETHDRSZ) {
+    if (fault && request == (ioctl_request_t)TUNGETVNETHDRSZ) {
         if (!strcmp(fault, "header") || (!strcmp(fault, "header-worker") && tun_fd_count > 1)) { errno = EIO; return -1; }
         if (!strcmp(fault, "header-size")) { *(int *)arg = 14; return 0; }
     }
-    if (fault && request == TUNSETOFFLOAD) {
+    if (fault && request == (ioctl_request_t)TUNSETOFFLOAD) {
         int uso = !!(arg & (0x20 | 0x40));
         if ((!strcmp(fault, "uso") && uso) ||
             (!strcmp(fault, "uso-worker") && uso && enables == 1) ||
@@ -76,7 +83,7 @@ int ioctl(int fd, unsigned long request, ...)
             return -1;
         }
     }
-	if (fault && request == TUNSETOFFLOAD && arg) {
+	if (fault && request == (ioctl_request_t)TUNSETOFFLOAD && arg) {
 		enables++;
 		if (!strcmp(fault, "primary") ||
 		    (!strcmp(fault, "worker") && enables == 2)) {
@@ -85,7 +92,7 @@ int ioctl(int fd, unsigned long request, ...)
 		}
 	}
 	int ret = real_ioctl(fd, request, arg);
-	if (ret == 0 && request == TUNSETIFF && tun_fd_count < 128)
+	if (ret == 0 && request == (ioctl_request_t)TUNSETIFF && tun_fd_count < 128)
 		tun_fds[tun_fd_count++] = fd;
 	return ret;
 }

@@ -1,5 +1,5 @@
-FROM alpine:3.24
-RUN apk add --no-cache build-base linux-headers iproute2 iperf3 nftables procps ethtool python3 py3-scapy py3-pyroute2 socat unbound tini
+FROM alpine:3.25
+RUN apk add --no-cache build-base linux-headers iproute2 iperf3 nftables procps ethtool python3 scapy py3-pyroute2 socat unbound tini
 WORKDIR /src
 COPY . .
 ARG TAYGA_VERSION=local
