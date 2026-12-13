@@ -132,34 +132,35 @@ def verify_udp4(pkt, expected_src, expected_dst, payload):
     assert rebuilt[IP].chksum == orig_ip_csum, f"IPv4 checksum mismatch: {orig_ip_csum:#x} != {rebuilt[IP].chksum:#x}"
     assert rebuilt[UDP].chksum == orig_udp_csum, f"UDP4 checksum mismatch: {orig_udp_csum:#x} != {rebuilt[UDP].chksum:#x}"
 
+# Remote addresses must be global: 64:ff9b::/96 never carries non-global IPv4.
 # 1. Host EAM /32 -> /128 (UDP)
 p1 = send_and_expect(
     Ether(src=src_mac, dst=dst_mac)
-    / IP(src="192.0.2.1", dst="203.0.113.5", ttl=64)
+    / IP(src="192.0.2.1", dst="8.8.8.5", ttl=64)
     / UDP(sport=12345, dport=5353)
     / Raw(b"host-eam-4to6")
 )[0]
-verify_udp6(p1, "2001:db8:1::1", "64:ff9b::cb00:7105", b"host-eam-4to6")
+verify_udp6(p1, "2001:db8:1::1", "64:ff9b::808:805", b"host-eam-4to6")
 
 # 2. Subnet EAM /24 -> /120 (UDP)
 p2 = send_and_expect(
     Ether(src=src_mac, dst=dst_mac)
-    / IP(src="198.51.100.42", dst="203.0.113.9", ttl=64)
+    / IP(src="198.51.100.42", dst="8.8.8.9", ttl=64)
     / UDP(sport=22345, dport=8080)
     / Raw(b"sub120-4to6")
 )[0]
-verify_udp6(p2, "2001:db8:2::2a", "64:ff9b::cb00:7109", b"sub120-4to6")
+verify_udp6(p2, "2001:db8:2::2a", "64:ff9b::808:809", b"sub120-4to6")
 
 # 3. Subnet EAM /24 -> /80 (TCP)
 p3 = send_and_expect(
     Ether(src=src_mac, dst=dst_mac)
-    / IP(src="10.10.0.7", dst="203.0.113.10", ttl=64)
+    / IP(src="10.10.0.7", dst="8.8.8.10", ttl=64)
     / TCP(sport=40001, dport=443, flags="S", seq=100)
     / Raw(b"tcp80")
 )[0]
 assert IPv6 in p3 and TCP in p3
 assert p3[IPv6].src == "2001:db8:3:0:cafe:700::"
-assert p3[IPv6].dst == "64:ff9b::cb00:710a"
+assert p3[IPv6].dst == "64:ff9b::808:80a"
 assert p3[IPv6].hlim == 63
 orig_tcp_csum = p3[TCP].chksum
 rebuilt_tcp = IPv6(raw(p3[IPv6]))
@@ -170,30 +171,30 @@ assert rebuilt_tcp[TCP].chksum == orig_tcp_csum, f"TCP6 checksum mismatch"
 # 4. Return /128 -> /32 (UDP)
 p4 = send_and_expect(
     Ether(src=src_mac, dst=dst_mac)
-    / IPv6(src="64:ff9b::cb00:7105", dst="2001:db8:1::1", hlim=64)
+    / IPv6(src="64:ff9b::808:805", dst="2001:db8:1::1", hlim=64)
     / UDP(sport=5353, dport=12345)
     / Raw(b"host-eam-6to4")
 )[0]
-verify_udp4(p4, "203.0.113.5", "192.0.2.1", b"host-eam-6to4")
+verify_udp4(p4, "8.8.8.5", "192.0.2.1", b"host-eam-6to4")
 
 # 5. Return /120 -> /24 (UDP)
 p5 = send_and_expect(
     Ether(src=src_mac, dst=dst_mac)
-    / IPv6(src="64:ff9b::cb00:7109", dst="2001:db8:2::2a", hlim=64)
+    / IPv6(src="64:ff9b::808:809", dst="2001:db8:2::2a", hlim=64)
     / UDP(sport=8080, dport=22345)
     / Raw(b"sub120-6to4")
 )[0]
-verify_udp4(p5, "203.0.113.9", "198.51.100.42", b"sub120-6to4")
+verify_udp4(p5, "8.8.8.9", "198.51.100.42", b"sub120-6to4")
 
 # 6. Return /80 -> /24 (TCP)
 p6 = send_and_expect(
     Ether(src=src_mac, dst=dst_mac)
-    / IPv6(src="64:ff9b::cb00:710a", dst="2001:db8:3:0:cafe:700::", hlim=64)
+    / IPv6(src="64:ff9b::808:80a", dst="2001:db8:3:0:cafe:700::", hlim=64)
     / TCP(sport=443, dport=40001, flags="SA", seq=200, ack=101)
     / Raw(b"tcp6to4")
 )[0]
 assert IP in p6 and TCP in p6
-assert p6[IP].src == "203.0.113.10"
+assert p6[IP].src == "8.8.8.10"
 assert p6[IP].dst == "10.10.0.7"
 assert p6[IP].ttl == 63
 orig_ip4_csum = p6[IP].chksum
@@ -208,7 +209,7 @@ assert rebuilt_tcp4[TCP].chksum == orig_tcp4_csum
 # 7. Slow fallback: unmapped IPv4 source passes through unmodified
 p7 = send_and_expect(
     Ether(src=src_mac, dst=dst_mac)
-    / IP(src="172.16.0.1", dst="203.0.113.5", ttl=64)
+    / IP(src="172.16.0.1", dst="8.8.8.5", ttl=64)
     / UDP(sport=1111, dport=2222)
     / Raw(b"fallback")
 )[0]

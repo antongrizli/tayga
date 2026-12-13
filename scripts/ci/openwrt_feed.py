@@ -12,6 +12,7 @@ depend on usign/signify being packaged for the runner.
 import argparse
 import base64
 import hashlib
+from http.client import IncompleteRead
 from pathlib import Path
 import sys
 import time
@@ -112,7 +113,7 @@ def fetch(url, attempts=3):
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
                 return response.read()
-        except OSError:
+        except (OSError, IncompleteRead):
             if attempt == attempts - 1:
                 raise
             time.sleep(2 * (attempt + 1))

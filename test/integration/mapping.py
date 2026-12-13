@@ -676,14 +676,10 @@ def dynamic_pool():
     test.tayga_conf.dynamic_pool = "169.254.0.0/24"
     test.reload()
 
-    # Send a v4->v6 without the mapping established (should kick back ICMP)
-    expect_da = test.public_ipv4
-    expect_sa = test.tayga_ipv4
-    expect_data = None
-    expect_len = -1
-    expect_proto = 1
+    # Send a v4->v6 without the mapping established. It loops back with a source
+    # inside the prefix, which a NAT64 pool drops (RFC 6146 3.5).
     send_pkt = IP(dst=str("172.16.0.80"),src=str(test.public_ipv4),proto=16) / Raw(randbytes(128))
-    test.send_and_check(send_pkt,ip_val, "send packet to map range without mapping")
+    test.send_and_none(send_pkt, "send packet to map range without mapping")
 
     # Send a packet to establish the mapping
     expect_sa = "169.254.0.80" #This depends on tayga's hashing algorithm

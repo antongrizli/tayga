@@ -26,7 +26,11 @@ case "$state" in /*) ;; *) fail 'State directory must be absolute' ;; esac
 umask 077
 mkdir -p "$state"
 [ -d "$state" ] && [ ! -L "$state" ] || fail 'State directory must not be a symlink'
+# test -O is supported by dash, BusyBox ash and FreeBSD sh.
+# shellcheck disable=SC3067
 [ -O "$state" ] || fail 'State directory must be owned by root'
+# stat(1) is not portable across the supported shells' userlands.
+# shellcheck disable=SC2012
 case "$(ls -ld "$state" | awk '{print substr($1,1,1) substr($1,6,1) substr($1,9,1)}')" in
     d--) ;;
     *) fail 'State directory must not be group- or world-writable' ;;

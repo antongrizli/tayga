@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Offline checks of scripts/ci/openwrt_feed.py: Ed25519, usign framing, index parsing."""
 import base64
+from http.client import IncompleteRead
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('openwrt_feed', ROOT / 'scripts/ci/openwrt_feed.py')
@@ -23,6 +25,22 @@ VECTORS = [
 
 def usign_text(kind, keynum, payload):
     return f'untrusted comment: test\n{base64.b64encode(b"Ed" + keynum + payload).decode()}\n'
+
+
+class FetchTests(unittest.TestCase):
+    def test_retries_truncated_response(self):
+        with patch.object(feed.urllib.request, 'urlopen') as open_url, patch.object(feed.time, 'sleep'):
+            read = open_url.return_value.__enter__.return_value.read
+            read.side_effect = [IncompleteRead(b'part', 4), b'complete']
+            self.assertEqual(feed.fetch('https://example.org/Packages'), b'complete')
+            self.assertEqual(open_url.call_count, 2)
+
+    def test_repeated_truncation_stops_at_attempt_limit(self):
+        with patch.object(feed.urllib.request, 'urlopen') as open_url, patch.object(feed.time, 'sleep'):
+            open_url.return_value.__enter__.return_value.read.side_effect = IncompleteRead(b'', 4)
+            with self.assertRaises(IncompleteRead):
+                feed.fetch('https://example.org/Packages', attempts=2)
+            self.assertEqual(open_url.call_count, 2)
 
 
 class Ed25519Tests(unittest.TestCase):

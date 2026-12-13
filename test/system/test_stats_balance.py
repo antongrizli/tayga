@@ -108,13 +108,13 @@ def run_case(name, packets, tmp):
 
 
 def run_metrics_case(tmp):
-    """--chroot with --metrics-file: SIGUSR2 publishes the Prometheus file outside the chroot."""
+    """--chroot with --metrics-file under data-dir: SIGUSR2 publishes the Prometheus file."""
     ns = f'statprom{os.getpid()}'
-    rt = tmp / 'prom-rt'
     data = tmp / 'prom-data'
-    rt.mkdir()
+    rt = data / 'prom-rt'  # outputs outside data-dir are disabled under --chroot
     data.mkdir()
-    rt.chmod(0o777)  # the unprivileged daemon user publishes through a descriptor opened before chroot()
+    rt.mkdir()
+    rt.chmod(0o777)  # written by the unprivileged daemon user
     metrics = rt / 'tayga.prom'
     cfg = tmp / 'prom.conf'
     cfg.write_text('tun-device statprom0\nipv4-addr 192.0.2.1\nipv6-addr 2001:db8::1\n'

@@ -95,13 +95,15 @@ net_dns_dirs() {
 }
 net_dns_trusted_path() {
     [ ! -L "$1" ] || return 1
-    # BusyBox stat does not follow a final symlink by default.
-    dns_stat=$(stat -c '%u:%a' -- "$1") || return 1
-    [ "${dns_stat%:*}" = 0 ] || return 1
-    dns_perms=${dns_stat#*:}
-    [ "$((0$dns_perms & 022))" = 0 ] || {
-        [ "${2:-}" = sticky ] && [ "$((0$dns_perms & 01000))" != 0 ]
-    }
+    # OpenWrt's BusyBox ships no stat applet, so parse a numeric listing.
+    # shellcheck disable=SC2012
+    dns_stat=$(ls -ldn -- "$1" | awk '{print $1 ":" $3}') || return 1
+    [ "${dns_stat##*:}" = 0 ] || return 1
+    case "$dns_stat" in
+        ?????-??-*) ;;
+        ?????????[tT]*) [ "${2:-}" = sticky ] ;;
+        *) return 1 ;;
+    esac
 }
 net_dns_trusted_tmp() {
     [ -d "$dns_tmp" ] && net_dns_trusted_path "$dns_tmp" sticky

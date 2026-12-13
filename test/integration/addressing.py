@@ -199,6 +199,9 @@ def prefix_generic(pref,strict,expect_drop,expect_icmp):
 
     # Setup config for this section
     test.tayga_conf.default()
+    # A NAT64 pool makes Tayga drop IPv6 sources inside the prefix (RFC 6146
+    # 3.5); these cases exercise stateless translation of such sources.
+    test.tayga_conf.dynamic_pool = None
     test.tayga_conf.wkpf_strict = strict
     test.tayga_conf.prefix = pref+"/96"
     test.tayga_conf.ipv6_addr = str(test.tayga_ipv6)
@@ -277,6 +280,7 @@ def invalid_ranges():
     # Using non-default prefix to avoid overlap with routes
     # created by the test setup
     test.tayga_conf.default()
+    test.tayga_conf.dynamic_pool = None  # see prefix_generic()
     test.tayga_conf.prefix = "3fff:4646::/96"
     test.reload()
     pref = "3fff:4646::"
