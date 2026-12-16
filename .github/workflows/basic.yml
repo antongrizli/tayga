@@ -227,12 +227,12 @@ jobs:
           sh scripts/ci/download-openwrt.sh "$base/openwrt-25.12.6-armsr-armv8-generic-kernel.bin" /tmp/apk-kernel.bin
           sh scripts/ci/download-openwrt.sh "$base/openwrt-25.12.6-armsr-armv8-generic-squashfs-combined-efi.img.gz" /tmp/apk-squashfs.img.gz
           feed=https://downloads.openwrt.org/releases/25.12.6/packages/aarch64_generic/packages
-          sh scripts/ci/download-openwrt.sh "$feed/coreutils-9.9-r2.apk" /tmp/coreutils.apk
-          sh scripts/ci/download-openwrt.sh "$feed/coreutils-timeout-9.9-r2.apk" /tmp/timeout.apk
+          sh scripts/ci/download-openwrt.sh "$feed/coreutils-9.9-r2.apk" /tmp/coreutils.apk \
+            988d68cb5f3b40b7cb28cf0dd0325b6a545a8aebc1970f22373de4dface62ebd
+          sh scripts/ci/download-openwrt.sh "$feed/coreutils-timeout-9.9-r2.apk" /tmp/timeout.apk \
+            f540d53b8f0668d356d40725e62728b4f5a55f65453abcff338aaa9613985595
           echo '2b9ce48df5536e993ee691339057828488e4a31be9c2bb5d3f6120f1135fcbb0  /tmp/apk-kernel.bin' | sha256sum -c -
           echo 'da639ebe2205532dce3ffacd2e91657c15d0ac77234c26bda1f63efbbd8efba1  /tmp/apk-squashfs.img.gz' | sha256sum -c -
-          echo '988d68cb5f3b40b7cb28cf0dd0325b6a545a8aebc1970f22373de4dface62ebd  /tmp/coreutils.apk' | sha256sum -c -
-          echo 'f540d53b8f0668d356d40725e62728b4f5a55f65453abcff338aaa9613985595  /tmp/timeout.apk' | sha256sum -c -
           mkdir /tmp/apk-sdk
           tar --zstd -xf /tmp/apk-sdk.tar.zst -C /tmp/apk-sdk --strip-components=1
       - name: Build native OpenWrt APK packages
