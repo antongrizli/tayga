@@ -27,3 +27,6 @@ candidate-*/
 candidates/
 release-assets/
 release-source.json
+
+# Local planning workspace
+.superpowers/
