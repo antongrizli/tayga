@@ -205,18 +205,24 @@
     /interface/bridge/port/add bridge=bridge-nat64 interface=veth-nat64 comment="[tayga-unified:nat64] VETH bridge port"
 }
 
-# --- 8b. Add Static IPv6 Neighbor for Container VETH ---
-:local vethList [/interface/veth/find where name="veth-nat64"]
-:if ([:len $vethList] > 0) do={
-    :local vethMac [/interface/veth/get ($vethList->0) mac-address]
-    :if ([:len $vethMac] > 0) do={
-        :local existingNeigh [/ipv6/neighbor/find where address="fc68::2" and interface="bridge-nat64"]
-        :if ([:len $existingNeigh] = 0) do={
-            :put ("--> Adding static IPv6 neighbor for container (" . $vethMac . ")...")
-            /ipv6/neighbor/add address=fc68::2 mac-address=$vethMac interface=bridge-nat64 comment="[tayga-unified:nat64] Container Neighbor"
-        } else={
-            /ipv6/neighbor/set ($existingNeigh->0) mac-address=$vethMac comment="[tayga-unified:nat64] Container Neighbor"
-        }
+# --- 8b. Resolve the container peer before first boot, including standby VETHs. ---
+# RouterOS reports all-zero endpoints until start unless the peer MAC is set.
+:local vethId [/interface/veth/find where name="veth-nat64"]
+:local vethMac [:tostr [/interface/veth/get $vethId container-mac-address]]
+:if ($vethMac = "" or $vethMac = "00:00:00:00:00:00") do={
+    :set vethMac "02"
+    :for octet from=1 to=5 do={
+        :set vethMac ($vethMac . ":" . [:rndstr from="0123456789ABCDEF" length=2])
+    }
+    /interface/veth/set $vethId container-mac-address=$vethMac
+}
+:local peerTag "[tayga-unified:nat64] Container Neighbor"
+:local peer [/ipv6/neighbor/find where address="fc68::2" and interface="bridge-nat64"]
+:if ([:len $peer] = 0) do={
+    /ipv6/neighbor/add address=fc68::2 mac-address=$vethMac interface=bridge-nat64 comment=$peerTag
+} else={
+    :if ([/ipv6/neighbor/get $peer comment] = $peerTag and [:tostr [/ipv6/neighbor/get $peer mac-address]] != $vethMac) do={
+        /ipv6/neighbor/set $peer mac-address=$vethMac
     }
 }
 
@@ -334,6 +340,28 @@
     }
     :if ([:len [/ipv6/firewall/filter/find where comment="[tayga-unified:nat64:fwd-ret] NAT64 to CLAT bridge transit"]] = 0) do={
         /ipv6/firewall/filter/add chain=forward in-interface=bridge-nat64 out-interface=bridge-clat action=accept comment="[tayga-unified:nat64:fwd-ret] NAT64 to CLAT bridge transit"
+    }
+}
+
+# Keep site filters and FastTrack in front of our accepts. Only an
+# unconditional forward drop is an insertion point, never drop invalid,
+# address policy, or a drop limited by an interface list.
+:local finalDrop ""
+:foreach ruleId in=[/ipv6/firewall/filter/find where chain=forward and action=drop and !disabled and !dynamic and !invalid] do={
+    :local unconditional true
+    :foreach field,val in=[/ipv6/firewall/filter/get $ruleId] do={
+        :if (!($field ~ "^([.]id|[.]nextid|action|bytes|chain|comment|disabled|dynamic|invalid|log|log-prefix|packets)\$")) do={
+            :set unconditional false
+        }
+    }
+    :if ($unconditional) do={ :set finalDrop $ruleId; :break }
+}
+:local transit [/ipv6/firewall/filter/find where chain=forward and action=accept and comment~"^\\[tayga-unified:nat64:fwd-(clat|ret)\\]"]
+:if ([:len $transit] > 0) do={
+    :if ([:len $finalDrop] > 0) do={
+        /ipv6/firewall/filter/move numbers=$transit destination=$finalDrop
+    } else={
+        /ipv6/firewall/filter/move numbers=$transit
     }
 }
 
