@@ -112,7 +112,7 @@
     :local useRegistry false
     :if ($UseRegistry = true) do={ :set useRegistry true }
 
-    :local remoteImage "ghcr.io/antongrizli/tayga-clat:v0.9.14"
+    :local remoteImage "ghcr.io/antongrizli/tayga-clat:v0.9.17"
     :if ([:len $RemoteImage] > 0) do={ :set remoteImage $RemoteImage }
 
     :local registryUrl "https://ghcr.io"

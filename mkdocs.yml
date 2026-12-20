@@ -62,6 +62,7 @@ validation:
     unrecognized_links: warn
 nav:
   - User guide: README.md
+  - Release notes: release-notes.md
   - Get started:
       - Installation: install.md
       - MikroTik LTE & 5G: mikrotik.md

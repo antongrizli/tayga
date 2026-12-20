@@ -4,7 +4,7 @@
 
 ## Choose a target
 
-Run `uname -sm` on the target, not on the download workstation. Check the userland ABI as well, especially on 32-bit ARM systems with a 64-bit kernel. These are the files published for [v0.9.16](https://github.com/antongrizli/tayga/releases/tag/v0.9.16). Availability does not imply a hardware test on every model.
+Run `uname -sm` on the target, not on the download workstation. Check the userland ABI as well, especially on 32-bit ARM systems with a 64-bit kernel. These are the files published for [v0.9.17](https://github.com/antongrizli/tayga/releases/tag/v0.9.17). Availability does not imply a hardware test on every model.
 
 | Device or OS | Release architecture suffixes | Installation choices |
 |---|---|---|
@@ -62,11 +62,11 @@ Choose **one** compatible archive. Examples assume the verified ARM64 package in
 
 ```sh
 # Debian or Ubuntu
-sudo apt install ./tayga-managed-0.9.16-1-arm64.deb
+sudo apt install ./tayga-managed-0.9.17-1-arm64.deb
 # Fedora or compatible RPM system
-sudo dnf install ./tayga-managed-0.9.16-1-arm64.rpm
+sudo dnf install ./tayga-managed-0.9.17-1-arm64.rpm
 # Alpine only
-sudo apk add --allow-untrusted ./tayga-managed-0.9.16-1-arm64.apk
+sudo apk add --allow-untrusted ./tayga-managed-0.9.17-1-arm64.apk
 ```
 
 Installation provides tools without activating a profile. Generate, inspect, validate and then apply:
@@ -87,9 +87,9 @@ Copy verified files to `/tmp`. Install only the matching line as root, with the 
 
 ```sh
 # 24.10.8, armsr/armv8
-opkg install /tmp/openwrt-24.10.8-armsr-armv8-tayga-managed-openwrt_0.9.16-r7_aarch64_generic.ipk
+opkg install /tmp/openwrt-24.10.8-armsr-armv8-tayga-managed-openwrt_0.9.17-r7_aarch64_generic.ipk
 # 25.12.6, armsr/armv8
-apk add --allow-untrusted /tmp/openwrt-25.12.6-armsr-armv8-tayga-managed-openwrt-0.9.16-r7.apk
+apk add --allow-untrusted /tmp/openwrt-25.12.6-armsr-armv8-tayga-managed-openwrt-0.9.17-r7.apk
 ```
 
 The base package installs tools. Repeat with matching `-procd` for service supervision, `-network` for managed networking or `-upgrade` for coordinated updates. Avoid conflicts with the distribution's TAYGA package. Do not use the general Linux service installer here.
@@ -120,7 +120,7 @@ sudo install -m 0755 pref64-discover-linux-arm64 /usr/local/sbin/pref64-discover
 Alternatively install a C toolchain, platform headers and GNU Make. Use `gmake` on FreeBSD. For development features replace the tag with a reviewed revision.
 
 ```sh
-git clone --branch v0.9.16 https://github.com/antongrizli/tayga.git
+git clone --branch v0.9.17 https://github.com/antongrizli/tayga.git
 cd tayga
 make tayga pref64-discover
 ./tayga --help

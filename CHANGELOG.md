@@ -4,6 +4,25 @@ Changes for this fork are recorded here. Releases use semantic version tags.
 
 ## [Unreleased]
 
+## [0.9.17] - 2026-12-20
+
+[User guide](https://antongrizli.github.io/tayga/) · [Upgrade guide](https://antongrizli.github.io/tayga/release-notes/) · [Compare with v0.9.16](https://github.com/antongrizli/tayga/compare/v0.9.16...v0.9.17)
+
+### What changed
+
+- **MikroTik.** The unified scripts preserve existing FastTrack policy, check for existing WAN masquerade and remove more TAYGA-owned state. Removal stops if an unrelated static interface-list entry still refers to a managed interface. The verification script reports FastTrack activity on translated connections.
+- **Monitoring.** Export Prometheus counters alongside JSON with `--metrics-file` or `TAYGA_METRICS_FILE`. The daemon writes an atomic snapshot every five seconds without opening a listening port.
+- **Reloads and leases.** SIGHUP validates reloadable settings and maps before applying them. A rejected update leaves the previous mappings active. Dynamic lease persistence and recovery have been corrected.
+- **Translation.** Static IPv6 mappings support longest-prefix matching and hairpin translation. The new `icmp-v4-pool` setting selects IPv4 sources for ICMP errors when the original IPv6 source has no mapping.
+- **Reliability.** Fixes cover DNS64 response truncation, chroot startup and conflicting telemetry paths. The optional Linux tc-bpf prototype remains experimental.
+
+### Before upgrading from v0.9.16
+
+1. **Check CLAT discovery.** Public NAT64 fallback now requires explicit consent. Prefer your operator's PREF64 or DNS64 resolver. The container option `ALLOW_PUBLIC_NAT64_FALLBACK=true` permits third-party discovery. The separate `FALLBACK_TO_WELL_KNOWN_PREFIX` option only tries the standard prefix.
+2. **Check private destinations.** The NAT64 container now defaults to `TAYGA_WKPF_STRICT=true`. Use a network-specific prefix for private IPv4 targets and update DNS64 to match.
+3. **Validate configuration.** Replace `tun-steering groups` with `kernel` or review the experimental `flows` mode. Remove overlaps between `map-file` entries and `dynamic-pool`. Run `tayga --check-config -c FILE` with the new binary.
+4. **Back up and verify.** Preserve configuration and lease data. On RouterOS, keep the previous working slot and use the image and scripts from the same release. After upgrading, verify the winning route, a real client connection and fresh counters.
+
 ### Added
 
 - `tc-bpf` subnet EAM & live kernel verification: added RFC 7757 subnet EAM suffix synthesis (`tayga_bpf_eam_4to6()` / `tayga_bpf_eam_6to4()`), `src_prefix_len` map value field with `(32 - l4) <= (128 - l6)` validation, `LIBBPF_PIN_BY_NAME` (`__uint(pinning, 1)`) map auto-pinning in `tayga_tc_fastpath.c`, and live `cls_bpf` + `veth` + Scapy E2E test (`contrib/tc-bpf/test_kernel_e2e.sh` / `make -C contrib/tc-bpf test-kernel` in CI `linux-kernel`).
@@ -13,7 +32,7 @@ Changes for this fork are recorded here. Releases use semantic version tags.
 - `icmp-v4-pool PREFIX/LEN` (RFC 6791): deterministic pool-based IPv4 source address selection for ICMPv4 errors originated from untranslatable IPv6 sources, falling back to `ipv4-addr`.
 - Full `SIGHUP` configuration hot-reload (`config_reload()`): parses and validates the updated configuration in isolation and atomically applies reloadable settings and mappings without recreating the TUN interface, retaining active state on validation errors or immutable mode changes.
 - RFC 7757 §4.2 hairpinning (`map_ip6_to_ip4_hairpin()` / `hairpin_6to4to6()`) and overlapping static IPv6 EAM prefixes resolved by longest-prefix match.
-- Experimental `tc-bpf` stateless fast-path specification ([docs/performance/tc-bpf-fastpath.md](docs/performance/tc-bpf-fastpath.md)) and standalone prototype + control helper (`contrib/tc-bpf/`).
+- Experimental `tc-bpf` stateless fast-path specification ([docs/performance/tc-bpf-fastpath.md](https://github.com/antongrizli/tayga/blob/v0.9.17/docs/performance/tc-bpf-fastpath.md)) and standalone prototype + control helper (`contrib/tc-bpf/`).
 - Unit test suite `unit_nat64` for scalar packet/ICMP/offload translation paths, plus expanded coverage for `dns64_serve`, `ra_supervisor`, `tun_probe`, `conffile` (`config_reload`), and `tun_steering`.
 - `--metrics-file FILE` (`TAYGA_METRICS_FILE`): optional Prometheus text-format counters for the node_exporter textfile collector, rewritten atomically with every status JSON write (every 5 s, on SIGUSR2 and at shutdown); no listening socket.
 - `make analyze` (clang static analyzer via `scan-build`) with a CI gate.

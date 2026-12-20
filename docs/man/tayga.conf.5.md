@@ -107,6 +107,11 @@ tayga.conf.
 
     Enabled by default
 
+**icmp-v4-pool** *ipv4_address/length*
+:   Select an IPv4 source from this prefix (/1 through /32) when the source
+    of an ICMPv6 error cannot be translated (RFC 6791). Without a pool the
+    translator uses **ipv4-addr**. A /32 always selects the same address.
+
 **icmp-rate-limit** *packets_per_second|unlimited*
 :   Limit the rate of ICMPv4/ICMPv6 error messages that Tayga itself
     originates (Time Exceeded, Destination Unreachable, Parameter
@@ -143,8 +148,8 @@ tayga.conf.
 
     IPv4 mappings use longest-prefix matching. A narrower IPv4 mapping may
     override a broader one, but that can make reverse translations asymmetric;
-    choose such overrides deliberately. Identical IPv4 prefixes and overlapping
-    IPv6 prefixes are rejected in fixed configuration.
+    choose such overrides deliberately. Static IPv6 mappings also use longest-prefix matching.
+    Identical prefixes are rejected in both address families.
 
     *ipv4_address* is permitted to overlap with the prefix specified in
     the **dynamic-pool** directive, in which case *ipv4_address* will be

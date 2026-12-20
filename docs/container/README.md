@@ -10,7 +10,7 @@ For Linux amd64, arm64 or armv7 choose one method. Use [verified release artifac
 
 ```sh
 # Registry
-docker pull ghcr.io/antongrizli/tayga:v0.9.16
+docker pull ghcr.io/antongrizli/tayga:v0.9.17
 
 # Offline ARM64 example. Use the image name printed by docker load.
 docker load -i tayga-arm64.tar
@@ -26,7 +26,7 @@ Offline archives use `tayga-ARCH.tar`, `tayga-clat-ARCH.tar` or `tayga-nat64-ARC
 Use a Linux Docker host with `/dev/net/tun` and unused subnets. The example creates an isolated network namespace with a dual-stack bridge. Choose different subnets if these overlap. Keep the default route changes inside the container. Avoid host networking.
 
 ```sh
-image=ghcr.io/antongrizli/tayga:v0.9.16
+image=ghcr.io/antongrizli/tayga:v0.9.17
 docker network create --ipv6 --subnet 172.30.64.0/24 --subnet fd42:64::/64 tayga-net
 docker run -d --name tayga --network tayga-net \
   --ip 172.30.64.2 --ip6 fd42:64::2 \
@@ -54,7 +54,7 @@ Change environment values at the container manager and recreate the container. E
 | `TAYGA_OFFLINK_MTU` | `1280` | Fragmentation threshold. CLAT wrapper accepts 1280–1500. |
 | `TAYGA_RUNTIME_DIR` | `/run` | Private writable runtime directory. The scripts change its group and permissions. |
 | `TAYGA_STATUS_FILE` | Runtime directory + `/tayga-status.json` | Absolute status destination |
-| `TAYGA_METRICS_FILE` | Unset | **main only.** Absolute Prometheus destination. Mount a writable directory to share with a collector. |
+| `TAYGA_METRICS_FILE` | Unset | **Since v0.9.17.** Absolute Prometheus destination. Mount a writable directory to share with a collector. |
 
 ### CLAT
 
@@ -67,7 +67,7 @@ Change environment values at the container manager and recreate the container. E
 | `UPLINK_IFACE` | IPv6 default interface | Interface for RA discovery |
 | `UPLINK_DNS64` | `DNS64_SERVER` or automatic | One resolver IP for prefix discovery |
 | `FALLBACK_TO_WELL_KNOWN_PREFIX` | `true` | Try `64:ff9b::/96` when discovery fails. Set `false` to stop instead. |
-| `ALLOW_PUBLIC_NAT64_FALLBACK` | `false` on main | Explicitly allow third-party fallback discovery on main. v0.9.16 may try public gateways after local discovery fails. Set a confirmed explicit `PREF64` to skip discovery. |
+| `ALLOW_PUBLIC_NAT64_FALLBACK` | `false` in v0.9.17 | Explicitly allow third-party fallback discovery in v0.9.17. v0.9.16 may try public gateways after local discovery fails. Set a confirmed explicit `PREF64` to skip discovery. |
 | `ROUTER4` | `172.31.64.1` | Adjacent gateway for the client return route |
 | `CLAT_UPLINK_IF` | Auto | Override the interface used to reach `ROUTER4` |
 | `CLAT_V4_CLIENT`, `CLAT_V6_CLIENT` | `192.0.0.1`, `fd9b:64:1:ff::10` | Static source mapping |
@@ -88,7 +88,7 @@ Legacy aliases `CLAT_WORKERS`, `CLAT_OFFLOAD`, `CLAT_OFFLINK_MTU` and `CLAT_STEE
 | `TAYGA_POOL4` | `192.168.240.0/20` | Dynamic address pool. Route it back to this container. |
 | `TAYGA_ADDR4`, `TAYGA_ADDR6` | `192.168.240.1`, `fc68::2` | Translator ICMP addresses |
 | `TAYGA_DATA_DIR` | `/var/lib/tayga` | Persistent directory for leases. Use a dedicated volume. |
-| `TAYGA_WKPF_STRICT` | `true` on main | Accepts `true/false` or `yes/no`. v0.9.16 hardcodes `false`. Restrict access to private destinations at the firewall. |
+| `TAYGA_WKPF_STRICT` | `true` in v0.9.17 | Accepts `true/false` or `yes/no`. v0.9.16 hardcodes `false`. Restrict access to private destinations at the firewall. |
 | `ENABLE_DNS64` | `yes` | `yes` or `true` runs Unbound. Set `no` when another resolver provides DNS64. |
 | `DNS64_UPSTREAM` | `1.1.1.1,8.8.8.8` | Comma-separated forwarding resolver IPs |
 | `DNS64_ALLOW_CIDRS` | Loopback, RFC 1918, ULA and link-local ranges | Space- or comma-separated client networks. Explicitly include trusted global IPv6 LAN prefixes. |

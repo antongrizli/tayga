@@ -53,14 +53,14 @@ Use a local management connection and save a backup off the router. The installe
 
 ## Install one profile
 
-**Offline upload is the most predictable option.** [Verify](install.md#verify-the-download) `tayga-arm64.tar` and `tayga-routeros-scripts.zip` from the same release. Extract the ZIP on your workstation. In WinBox Files upload the TAR intact to `images/` and all `routeros-*.rsc` files directly to `scripts/`. Alternatively build with `./scripts/build-arm64.sh` and use `dist/tayga-arm64.tar` plus `deploy/mikrotik/routeros-*.rsc` from that checkout. The latest policy and cleanup changes require the source scripts.
+**Offline upload is the most predictable option.** [Verify](install.md#verify-the-download) `tayga-arm64.tar` and `tayga-routeros-scripts.zip` from the same release. Extract the ZIP on your workstation. In WinBox Files upload the TAR intact to `images/` and all `routeros-*.rsc` files directly to `scripts/`. Alternatively build with `./scripts/build-arm64.sh` and use `dist/tayga-arm64.tar` plus `deploy/mikrotik/routeros-*.rsc` from that checkout. The v0.9.17 release bundle includes the updated policy and cleanup scripts.
 
 For registry installation, upload the scripts and set these globals before importing the installer. Use the NAT64 image for the other profile. A missing local TAR can trigger a registry pull automatically, so check the filename and version even when using local files. Keep `AllowRemoteScriptFetch` off.
 
 ```routeros
 :global UseRegistry true
 :global RegistryUrl "https://ghcr.io"
-:global RemoteImage "ghcr.io/antongrizli/tayga-clat:v0.9.16"
+:global RemoteImage "ghcr.io/antongrizli/tayga-clat:v0.9.17"
 ```
 
 **Mobile CLAT.** Run the audit first. Resolve failures before the second import. If discovery needs an explicit resolver, set `:global UplinkDns64 "RESOLVER_IP"` with the operator's actual IP first. This can change shared container DNS.
@@ -77,7 +77,7 @@ For registry installation, upload the scripts and set these globals before impor
 
 **Separate LAN IPv6 decision.** DHCPv6 prefix delegation gives the LAN a routed prefix. CLAT can work without it. Only if clients also need IPv6 and there is no routed LAN prefix, review the optional `EnableLanNat66=true` setting before installation. It adds LAN masquerade and advertises a ULA (`LanBridge` defaults to `bridge`, `LanUlaPrefix` to `fd00:88::1/64`). Choose a unique non-overlapping prefix. This is separate from the translator's own masquerade. Leave site FastTrack rules unchanged during initial validation.
 
-**Local NAT64 instead.** Use this on a router with working IPv4 and an IPv6-only LAN. Replace `vlan60` with an existing inside interface. Reserve `192.168.238.0/30`, `192.168.240.0/20`, `fc68::/126` and the translation prefix. If using the registry, change `RemoteImage` to `ghcr.io/antongrizli/tayga-nat64:v0.9.16`.
+**Local NAT64 instead.** Use this on a router with working IPv4 and an IPv6-only LAN. Replace `vlan60` with an existing inside interface. Reserve `192.168.238.0/30`, `192.168.240.0/20`, `fc68::/126` and the translation prefix. If using the registry, change `RemoteImage` to `ghcr.io/antongrizli/tayga-nat64:v0.9.17`.
 
 ```routeros
 :global AUDITMODE "nat64"

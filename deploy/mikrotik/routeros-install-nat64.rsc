@@ -67,7 +67,7 @@
 :local useRegistry false
 :if ($UseRegistry = true) do={ :set useRegistry true }
 
-:local remoteImage "ghcr.io/antongrizli/tayga-nat64:v0.9.14"
+:local remoteImage "ghcr.io/antongrizli/tayga-nat64:v0.9.17"
 :if ([:len $RemoteImage] > 0) do={ :set remoteImage $RemoteImage }
 
 :local registryUrl "https://ghcr.io"
@@ -90,7 +90,7 @@
     :if ($allowRemoteScriptFetch = true) do={
         :put "--> Fetching preflight audit script (with TLS certificate verification)..."
         :do {
-            /tool/fetch url="https://github.com/antongrizli/tayga/releases/download/v0.9.14/routeros-preflight.rsc" dst-path="routeros-preflight.rsc" check-certificate=yes
+            /tool/fetch url="https://github.com/antongrizli/tayga/releases/download/v0.9.17/routeros-preflight.rsc" dst-path="routeros-preflight.rsc" check-certificate=yes
             :log info "[tayga-installer] Downloaded preflight script to routeros-preflight.rsc"
         } on-error={
             :put " [WARN] Failed to fetch preflight script with certificate verification."
@@ -459,7 +459,7 @@
     :if ($allowRemoteScriptFetch = true) do={
         :put "--> Fetching controller script (with TLS certificate verification)..."
         :do {
-            /tool/fetch url="https://github.com/antongrizli/tayga/releases/download/v0.9.14/routeros-controller.rsc" dst-path="routeros-controller.rsc" check-certificate=yes
+            /tool/fetch url="https://github.com/antongrizli/tayga/releases/download/v0.9.17/routeros-controller.rsc" dst-path="routeros-controller.rsc" check-certificate=yes
             :log info "[tayga-installer] Downloaded controller script to routeros-controller.rsc"
         } on-error={
             :put " [FAIL] Failed to download routeros-controller.rsc with TLS certificate verification."

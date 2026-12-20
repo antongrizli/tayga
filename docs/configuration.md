@@ -72,12 +72,12 @@ Use one directive per line, whitespace between arguments and `#` for comments. U
 | `ipv6-addr` | Local ICMPv6 source and echo address. Required without a prefix or when strict well-known prefix rules prevent derivation. Otherwise derived from `ipv4-addr`. Keep explicit addresses outside the translation prefix. |
 | `prefix` | RFC 6052 IPv6 network with /32, /40, /48, /56, /64 or /96. Omit for explicit mappings only. |
 | `wkpf-strict` | Default `yes`. Reject non-global IPv4 embedded in `64:ff9b::/96`. Prefer a network-specific prefix for private destinations. |
-| `map` | Repeatable `IPv4[/len] IPv6[/len]`, default /32 and /128. Start with aligned networks and enough IPv6 suffix space. Keep IPv6 mappings disjoint from each other and the prefix. |
+| `map` | Repeatable `IPv4[/len] IPv6[/len]`, default /32 and /128. Start with aligned networks and enough IPv6 suffix space. Static overlaps use longest-prefix matching. Keep mappings outside the translation prefix. |
 | `map-file` | Optional file of `map` lines, absolute or relative to `data-dir`. Must remain readable after privilege changes. |
 | `dynamic-pool` | Optional IPv4 network through /31. Allocates one address per unmapped IPv6 host. The lowest address is reserved. Allow for static reservations. |
 | `data-dir` | Absolute writable path for `dynamic.map` and optional chroot. Falls back to `STATE_DIRECTORY`, otherwise leases are volatile. |
 | `runtime-dir` | Existing runtime directory for the TUN lock and status, default `/run`. Use the same lock directory for a given device. |
-| `icmp-v4-pool` | **main only.** Optional IPv4 /1–/32 for untranslatable ICMPv6 error sources (RFC 6791). Otherwise uses `ipv4-addr`. |
+| `icmp-v4-pool` | **Since v0.9.17.** Optional IPv4 /1–/32 for untranslatable ICMPv6 error sources (RFC 6791). Otherwise uses `ipv4-addr`. |
 | `icmp-rate-limit` | Generated errors per second, default 1000. Separate path MTU budget. `0` or `unlimited` disables limiting. |
 | `udp-cksum-mode` | Zero-checksum UDP handling. `drop` (default), `calc` to compute, `fwd` to pass through with interoperability risks. |
 | `flow-label` | `zero` (default) or `compute` for flow-based IPv6 load distribution. |
@@ -94,7 +94,7 @@ Use one directive per line, whitespace between arguments and `#` for comments. U
 | `tun-offload` | `auto` (default) negotiates UDP plus TCP, TCP alone or ordinary packets. `off` disables it. `tcp` and `udp` require support. FreeBSD uses ordinary TUN with auto. |
 | `tun-steering` | `kernel` (default) or experimental Linux `flows` for eBPF steering on a fresh disposable multiqueue TUN. |
 
-For changes validate the **whole** file with `tayga --check-config -c FILE`. It checks syntax and mappings. It cannot prove route reachability or TUN availability. For a running standalone daemon use SIGHUP for map updates and verify the logs. On main, a failed transaction retains the previous mappings. Restart for device, worker or launch setting changes. See [reload semantics](man/tayga.conf.5.md#map-file-reload-transactions).
+For changes validate the **whole** file with `tayga --check-config -c FILE`. It checks syntax and mappings. It cannot prove route reachability or TUN availability. For a running standalone daemon use SIGHUP for map updates and verify the logs. In v0.9.17, a failed transaction retains the previous mappings. Restart for device, worker or launch setting changes. See [reload semantics](man/tayga.conf.5.md#map-file-reload-transactions).
 
 ## Command line
 
@@ -109,7 +109,7 @@ For changes validate the **whole** file with `tayga --check-config -c FILE`. It 
 | `--tun-offload MODE`, `--tun-steering MODE` | Override matching file options. |
 | `--dispatch kernel/flows` | Default kernel. Experimental Linux flows needs 1–8 workers, kernel steering and static inline maps. |
 | `--packet-io sync/uring` | Default sync. Experimental Linux uring TX requires a `WITH_URING=1` build and at most eight workers. |
-| `--runtime-dir DIR`, `--status-file FILE`, `--metrics-file FILE` | Override `TAYGA_RUNTIME_DIR`, `TAYGA_STATUS_FILE`, `TAYGA_METRICS_FILE` respectively. Metrics require main. See [monitoring](monitoring.md). |
+| `--runtime-dir DIR`, `--status-file FILE`, `--metrics-file FILE` | Override `TAYGA_RUNTIME_DIR`, `TAYGA_STATUS_FILE`, `TAYGA_METRICS_FILE` respectively. Metrics require v0.9.17 or newer. See [monitoring](monitoring.md). |
 
 ## Managed profile options
 
@@ -137,5 +137,5 @@ pref64-discover -s RESOLVER_IP -d ipv4only.arpa --json -v
 
 - `-i` tries router advertisements first. `--ra-only` disables the DNS step and `--no-ra` skips advertisements. Receiving raw ICMPv6 may require additional privileges.
 - `-s` selects a resolver, `-d` the discovery name and `-t` the timeout in seconds (default 3). `-c` or `--check` tests an IPv6 address directly. `--json` emits structured output and `-v` prints diagnostics to stderr.
-- `-p` or `--public` probes third-party gateways. **v0.9.16 can fall back to public gateways automatically** if discovery fails. On main this requires `--allow-public-fallback`. Selecting a third-party translator changes who handles traffic. To require a known provider, set the verified prefix explicitly.
+- `-p` or `--public` probes third-party gateways. **v0.9.16 can fall back to public gateways automatically** if discovery fails. In v0.9.17 this requires `--allow-public-fallback`. Selecting a third-party translator changes who handles traffic. To require a known provider, set the verified prefix explicitly.
 - `--supervise-ra` is used by managed launchers for renewal. See the [CLAT lifecycle](clat/README.md) before combining it with a network controller. Check `pref64-discover --help` on your build.

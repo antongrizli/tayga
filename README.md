@@ -8,7 +8,7 @@ TAYGA is an out-of-kernel stateless NAT64 implementation for Linux and FreeBSD. 
 
 TAYGA was originally developed by Nathan Lutchansky [(litech.org)](http://www.litech.org/tayga/) through version `0.9.2`. Following the last release in 2011, TAYGA was maintained by several Linux distributions independently, including patches from the Debian project, and FreeBSD. These patches have been collected and merged together, and is now maintained from [@apalrd](https://github.com/apalrd) and from contributors here on Github.
 
-**[Documentation site](https://antongrizli.github.io/tayga/)** · [User guide](docs/README.md) · [MikroTik LTE/5G](docs/mikrotik.md) · [Install by platform](docs/install.md) · [Configuration](docs/configuration.md) · [Containers](docs/container/README.md) · [Metrics](docs/monitoring.md)
+**[Documentation site](https://antongrizli.github.io/tayga/)** · [Release notes](https://antongrizli.github.io/tayga/release-notes/) · [User guide](docs/README.md) · [MikroTik LTE/5G](docs/mikrotik.md) · [Install by platform](docs/install.md) · [Configuration](docs/configuration.md) · [Containers](docs/container/README.md) · [Metrics](docs/monitoring.md)
 
 ## Installation & Basic Configuration
 

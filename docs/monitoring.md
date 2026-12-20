@@ -8,7 +8,7 @@
 2. Generate traffic from an intended client. For CLAT run `curl -4 -I https://example.com` and confirm the gateway selected CLAT. For NAT64 query `dig AAAA ipv4only.arpa` through your DNS64 resolver, then connect with `curl -6` to a known IPv4-only HTTP service under your control. For SIIT use the mapped address from the opposite network.
 3. Wait at least five seconds and read again. CLAT requests increment IPv4 RX and IPv6 TX, while NAT64 requests increment IPv6 RX and IPv4 TX. Look for corresponding replies. A dual-stack website can take a native path and leave the counters unchanged.
 
-## Read JSON on v0.9.16 or main
+## Read JSON on v0.9.16 and v0.9.17
 
 The default path is `/run/tayga-status.json`. Use the actual runtime directory or `TAYGA_STATUS_FILE` override. OpenWrt procd uses `/var/run/tayga-managed` for runtime files. On managed systems start with `sudo tayga-ctl status` and `sudo tayga-ctl test`.
 
@@ -35,9 +35,9 @@ cat /run/tayga-status.json
 
 Back in RouterOS Terminal run `/import file-name=usb1/telekom-xlat/scripts/routeros-verify.rsc`. Compare the active route, probes and firewall counters with the daemon view. RouterOS interface bytes include traffic outside the TUN. For continuous collection on a router, use a dedicated shared directory and an authorized collector with read-only access. Avoid writing snapshots every five seconds to internal flash.
 
-## Export Prometheus metrics on main
+## Export Prometheus metrics
 
-Check `tayga --help 2>&1 | grep -- --metrics-file`. The signed **v0.9.16 binary lacks this flag**. Use JSON with that release. A supporting daemon writes a text file and opens no HTTP port.
+Available since v0.9.17. Check `tayga --help 2>&1 | grep -- --metrics-file`. The signed **v0.9.16 binary lacks this flag**. Use JSON with that release. A supporting daemon writes a text file and opens no HTTP port.
 
 1. Choose a directory writable by the final daemon user and readable by the [node_exporter textfile collector](https://github.com/prometheus/node_exporter#textfile-collector). Use a dedicated directory and a different basename for each instance. For a container, mount the directory so atomic file replacements remain visible.
 2. Add `--metrics-file /var/lib/node_exporter/textfile_collector/tayga.prom` to the existing start command **or** set `TAYGA_METRICS_FILE` to that path in the service or container environment. Restart the owner. Do not start a second process on the same TUN.

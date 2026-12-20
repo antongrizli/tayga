@@ -17,7 +17,7 @@ TAYGA translates IPv4 and IPv6 packets on Linux and FreeBSD. It runs in user spa
 2. [Configure the daemon](configuration.md) or [set container variables](container/README.md). Managed installers generate the daemon file for you.
 3. [Verify traffic, collect metrics and troubleshoot](monitoring.md). Check a real connection from a client as well as local counters.
 
-The examples distinguish [v0.9.16](https://github.com/antongrizli/tayga/releases/tag/v0.9.16) from changes on the development branch (`main`). Use scripts and images from the same revision. A source build can report the same version as a release. Check the commit or available flags when in doubt.
+These examples target [v0.9.17](https://github.com/antongrizli/tayga/releases/tag/v0.9.17). Read the [release notes and upgrade checklist](release-notes.md) before upgrading from v0.9.16. Use scripts and images from the same revision. A source build can report the same version as a release. Check the commit or available flags when in doubt.
 
 ## Understand the design
 
