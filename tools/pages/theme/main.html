@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+
+{% block content %}
+  {% if page and page.is_homepage %}
+    <header class="guide-banner">
+      <div class="guide-platforms">MikroTik · Linux · FreeBSD</div>
+      <h1 id="tayga-user-guide">TAYGA user guide</h1>
+      <div class="guide-actions">
+        <a href="{{ 'install/' | url }}">Install TAYGA <span aria-hidden="true">→</span></a>
+        <a href="{{ 'mikrotik/' | url }}">MikroTik setup</a>
+      </div>
+    </header>
+    {{ page.content.split('</h1>', 1)[-1] }}
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock %}
