@@ -39,3 +39,27 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 Do not pool profiled, paced, degraded or rejected measurements with unrestricted
 accepted capacity results. Retain raw evidence and identify the exact executable
 and source snapshot used. Read [SECURITY.md](SECURITY.md) before reporting a vulnerability.
+
+## Documentation site
+
+Edit the guide in `docs/`. Use relative Markdown links so the same source works
+on GitHub and on [GitHub Pages](https://antongrizli.github.io/tayga/). Add each
+new public page to `nav` in `mkdocs.yml`. The build hook in `tools/pages/guide.py`
+keeps unlisted notes out of the site and links to repository files on GitHub.
+
+From the repository root with Python 3.12:
+
+```sh
+python3.12 -m venv .venv-pages
+. .venv-pages/bin/activate
+python -m pip install -r tools/pages/requirements.txt
+python -m mkdocs build --strict
+python tools/pages/check.py
+python -m mkdocs serve
+```
+
+Open the local URL printed by MkDocs. Check navigation, search and both themes.
+The Documentation site workflow validates documentation PRs. Pushes to
+`main` publish the generated `site/` directory through GitHub Actions.
+To republish, run the same workflow manually on `main`. Keep Pages configured
+with GitHub Actions as the publishing source. Generated HTML stays out of Git.

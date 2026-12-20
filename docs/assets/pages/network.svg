@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="270" height="200" viewBox="0 0 270 200">
+  <defs>
+    <pattern id="grid" width="14" height="14" patternUnits="userSpaceOnUse">
+      <circle cx="7" cy="7" r="1" fill="#9efbe0" opacity=".22"/>
+    </pattern>
+  </defs>
+  <rect width="270" height="200" fill="url(#grid)"/>
+  <g stroke="#7ee9c3" fill="none" stroke-width="2">
+    <path d="M0 49h32m64 0h25q14 0 14 14v74q0 14 14 14h25m64 0h32"/>
+    <path d="M0 151h49q14 0 14-14v-16q0-14 14-14h26m167-58h-49q-14 0-14 14v16q0 14-14 14h-26" opacity=".45"/>
+    <circle cx="135" cy="100" r="29" fill="#153d3f"/>
+    <path d="M119 94h31l-8-8m9 20h-31l8 8" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
+    <rect x="32" y="32" width="64" height="34" rx="8" fill="#153d3f"/>
+    <rect x="174" y="134" width="64" height="34" rx="8" fill="#153d3f"/>
+  </g>
+  <g fill="#e1fff5" font-family="monospace" font-size="16" text-anchor="middle">
+    <text x="64" y="55">IPv4</text>
+    <text x="206" y="157">IPv6</text>
+  </g>
+</svg>

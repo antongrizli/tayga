@@ -16,7 +16,7 @@ ip addr add 192.0.0.1/29 dev clat
 # Add IPv4 default route
 ip route add default dev clat mtu 1260
 # Add IPv6 route (/127 adds both ::64 and ::65)
-ip route add 2001:db8:feed::64/127 dev clat 
+ip -6 route add 2001:db8:abcd::64/127 dev clat
 
 # Start tayga
-tayga -c clat-route.conf 
+tayga -c clat-route.conf

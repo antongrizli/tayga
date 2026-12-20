@@ -1,10 +1,10 @@
 # TAYGA Unified Container for MikroTik RouterOS (Chateau 5G ax)
 
-High-performance, minimal single-image container deployment of TAYGA with Atomic-1 and GSO/GRO segmentation offload for MikroTik Chateau 5G ax (ARM64) and RouterOS 7.x.
+Start with the [MikroTik decision guide](../../docs/mikrotik.md) to check whether translation is required. See the [complete container settings](../../docs/container/README.md) and [monitoring guide](../../docs/monitoring.md).
 
 Supports two operational modes in a single container image:
 - **`MODE=clat` (Default)**: 464XLAT Customer-Side Translator (RFC 6877) with native RFC 7050 PREF64 discovery. Primary mode for IPv6-only LTE/5G uplinks (e.g., Deutsche Telekom).
-- **`MODE=nat64`**: Server-Side NAT64 (RFC 6146) bundled with Unbound DNS64 (RFC 6147) and dynamic mapping pool.
+- **`MODE=nat64`**: Stateless translation combined with RouterOS NAT44 bundled with Unbound DNS64 (RFC 6147) and dynamic mapping pool.
 
 ---
 
@@ -20,7 +20,7 @@ Supports two operational modes in a single container image:
 
 ## 2. Directory Structure on Router USB (`usb1`)
 
-Before importing configuration, create the directory structure on the USB drive:
+Reuse existing storage. Create only missing directories on the mounted drive.
 
 ```routeros
 /file/add name="usb1/telekom-xlat" type=directory
@@ -47,7 +47,7 @@ scp deploy/mikrotik/routeros-*.rsc admin@192.168.88.1:usb1/telekom-xlat/scripts/
 
 Alternatively, you can pull the multi-arch image directly from GitHub Container Registry:
 ```text
-ghcr.io/antongrizli/tayga:v0.9.14
+ghcr.io/antongrizli/tayga:v0.9.16
 ```
 
 ---
@@ -67,7 +67,7 @@ Run the read-only preflight check to verify CPU architecture (ARM64), free RAM, 
 ```
 
 ### Step 2: Install CLAT (Primary Profile)
-Deploys the container in CLAT mode, configures bridge/VETH, sets up NAT44, IPv6 firewall forward transit, and mandatory LTE WAN IPv6 masquerade, starts the container, validates end-to-end connectivity via probe ping `/32`, and safely enables the default route:
+Deploys the container in CLAT mode, configures bridge/VETH, sets up NAT44, IPv6 firewall forward transit, and mandatory LTE WAN IPv6 masquerade and installs the controller. It prefers working direct IPv4 and checks CLAT using an isolated probe table before enabling the CLAT default route.
 
 ```routeros
 # For standard deployments with native DHCPv6-PD:
@@ -130,9 +130,9 @@ format disks or delete the deployment directory.
 |---|---|---|---|
 | `MODE` | `clat` | `clat`, `nat64`, `diagnose` | Operational mode dispatcher |
 | `TAYGA_WORKERS` | `3` | `0` .. `63` | Worker thread count (alias: `CLAT_WORKERS`) |
-| `TAYGA_OFFLOAD` | `auto` | `off`, `tcp`, `auto` | TUN segmentation offload (alias: `CLAT_OFFLOAD`) |
+| `TAYGA_OFFLOAD` | `auto` | `off`, `tcp`, `udp`, `auto` | TUN segmentation offload (alias: `CLAT_OFFLOAD`) |
 | `TAYGA_OFFLINK_MTU` | `1280` | `1280` .. `1500` | Offlink IPv6 MTU (alias: `CLAT_OFFLINK_MTU`) |
-| `PREF64` | `auto` | `auto` or `/32,/40,/48,/56,/64,/96` | NAT64 prefix (auto discovers via RFC 7050) |
+| `PREF64` | `auto` | `auto` or `/32,/40,/48,/56,/64,/96` | NAT64 prefix (auto tries RA then DNS64) |
 | `ROUTER4` | `172.31.64.1` | IPv4 address | RouterOS IPv4 gateway on transport bridge |
 | `CLAT_V4_CLIENT` | `192.0.0.1` | IPv4 address | Virtual IPv4 mapped client |
 | `CLAT_V4_TAYGA` | `192.0.0.2` | IPv4 address | Virtual IPv4 address for TAYGA daemon |

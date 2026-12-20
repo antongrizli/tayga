@@ -1,12 +1,10 @@
 # Stateful NAT64
 
-This example configures `tayga` to perform stateful NAT64. These commands assume a recent Linux system (using `iproute2` and `nftables`), but not a specific distribution.
+[Dynamic configuration](nat64-dynpool.conf) · [Static configuration](nat64-static.conf) · [User guide](../README.md)
 
 ## NAT64 Architecture
 
-The Stateful NAT64 architecture (described in RFC xxxx) permits multiple IPv6-only clients to access IPv4-only servers, via a stateful NAPT (Network Address and Port Translator) function. Multiple IPv6 clients will be mapped to the same pubilc IPv4 address(s) using port translation, as is common with NAT44. NAT64 may be used in several IPv6-only deployment scenarions, including DNS64 and 464XLAT.
-
-Two different implementations are shown here, both rely on the Linux kernel to perform NA(P)T, as `tayga` is a stateless translator.
+To share public IPv4 addresses among IPv6 clients, these examples combine TAYGA's stateless address translation with Linux network address and port translation. Review the example scripts and adapt iproute2 and firewall commands to your system before use.
 
 In these examples, two interfaces are used:
 
@@ -26,7 +24,7 @@ The following IP addresses are used in this example:
 * `64:ff9b::/96` as the translation prefix `pref64`
 * `192.168.240.0/20` as the dynamic address pool sufficient for up to 4093 active IPv6 clients.
 * `192.168.240.1` is used by `tayga` itself to source ICMPv4 messages (this IP is not required to be within the dynamic address pool)
-* `203.0.113.69` is the public IPv6 address of the translator
+* `203.0.113.69` is the public IPv4 address of the translator
 * `2001:db8:beef::/48` is the public IPv6 prefix assigned to this site, of which, `2001:db8:beef:6464::/64` is (arbitrarily) reserved for the translator itself
 
 ## Static Pool / Fixed Address-Port Mapping
@@ -43,5 +41,5 @@ The following IP addresses are used in this example:
 * `2001:db8::/32` is the prefix assigned to this ISP
 * `2001:db8:1000::/36` is assumed to be assigned to customers, each customer receives a /48 out of this range, with customers sharing public IPv4 addresses at a fixed ratio of 16:1 with fixed mapping of subscribers to IP+port ranges (as is common with CGNAT)
 * `2001:db8::/48` is reserved for the ISP's routers, including the range `2001:db8:0:6464::/64` for the translator itself (for sourcing ICMP errors).
-* `fd64::/120` is used between NAT66 and `tayga` in the translator, and is not routed outside of the system. It directly maps to `203.0.113.24`.
+* `fd64::/120` is used between NAT66 and `tayga` in the translator, and is not routed outside of the system. It directly maps to `203.0.113.0/24`.
 * In this example, this router is assumed to be a purely layer 3 device, with routes distributed via a dynamic routing protocol. `203.0.113.0/24`, `192.0.2.0/32`, `2001:db8:0:6464::/64`, and `64:ff9b::/96` (or `/64`, for FIB efficiency) are to be routed to this host.

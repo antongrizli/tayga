@@ -1,0 +1,88 @@
+site_name: TAYGA
+site_description: IPv4 and IPv6 translation on MikroTik, Linux and FreeBSD. Install, configure and monitor CLAT, NAT64 and SIIT.
+site_url: https://antongrizli.github.io/tayga/
+repo_url: https://github.com/antongrizli/tayga
+repo_name: antongrizli/tayga
+edit_uri: edit/main/docs/
+hooks:
+  - tools/pages/guide.py
+theme:
+  name: material
+  custom_dir: tools/pages/theme
+  logo: assets/pages/tayga.svg
+  favicon: assets/pages/tayga.svg
+  font: false
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - navigation.tracking
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+    - content.action.edit
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+plugins:
+  - search:
+      lang: en
+extra_css:
+  - assets/pages/guide.css
+markdown_extensions:
+  - tables
+  - def_list
+  - attr_list
+  - toc:
+      permalink: true
+      toc_depth: 3
+  - pymdownx.inlinehilite
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+validation:
+  links:
+    anchors: warn
+    unrecognized_links: warn
+nav:
+  - User guide: README.md
+  - Get started:
+      - Installation: install.md
+      - MikroTik LTE & 5G: mikrotik.md
+      - Linux containers: container/README.md
+      - Verify downloads: dev/release-signing.md
+  - Configure:
+      - Configuration reference: configuration.md
+      - CLAT: clat/README.md
+      - NAT64: nat64/README.md
+      - SIIT: siit/README.md
+      - FreeBSD PF: dev/freebsd-pf.md
+      - Linux firewalld: dev/firewalld-adaptation.md
+  - Operate:
+      - Monitoring & troubleshooting: monitoring.md
+      - GSO & GRO tuning: performance/gso-gro-tuning.md
+      - Throughput diagnostics: performance/throughput-diagnostics.md
+  - Concepts:
+      - Address mapping: translation.md
+      - MAP-T limitations: mapt/README.md
+      - RFC compliance: rfc.md
+  - Development:
+      - Architecture: dev/architecture.md
+      - Testing: dev/testing.md
+      - Release platforms: dev/release-platforms.md
