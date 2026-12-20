@@ -1,6 +1,6 @@
 # TAYGA
 
-[![Latest GitHub Release](https://img.shields.io/github/v/release/antongrizli/tayga?logo=github)](https://github.com/antongrizli/tayga/releases) [![Container Registry](https://img.shields.io/badge/ghcr.io-antongrizli%2Ftayga-blue?logo=docker)](https://github.com/antongrizli/tayga/pkgs/container/tayga) [![License: GPL-2.0](https://img.shields.io/github/license/antongrizli/tayga?color=blue)](https://github.com/antongrizli/tayga/blob/main/LICENSE) [![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20FreeBSD-informational)](README.md) [![Architectures](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-brightgreen)](https://github.com/antongrizli/tayga/releases) 
+[![Latest GitHub Release](https://img.shields.io/github/v/release/antongrizli/tayga?logo=github)](https://github.com/antongrizli/tayga/releases) [![Container Registry](https://img.shields.io/badge/ghcr.io-antongrizli%2Ftayga-blue?logo=docker)](https://github.com/antongrizli/tayga/pkgs/container/tayga) [![License: GPL-2.0](https://img.shields.io/github/license/antongrizli/tayga?color=blue)](https://github.com/antongrizli/tayga/blob/main/LICENSE) [![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20FreeBSD-informational)](README.md) [![Architectures](https://img.shields.io/badge/arch-7%20Linux%20targets-brightgreen)](https://github.com/antongrizli/tayga/releases)
 [![Open Issues](https://img.shields.io/github/issues/antongrizli/tayga)](https://github.com/antongrizli/tayga/issues) [![Open PRs](https://img.shields.io/github/issues-pr/antongrizli/tayga)](https://github.com/antongrizli/tayga/pulls)
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/antongrizli/badge.svg)](https://hub.xerj.org/contributors/antongrizli)
 
@@ -8,11 +8,11 @@ TAYGA is an out-of-kernel stateless NAT64 implementation for Linux and FreeBSD. 
 
 TAYGA was originally developed by Nathan Lutchansky [(litech.org)](http://www.litech.org/tayga/) through version `0.9.2`. Following the last release in 2011, TAYGA was maintained by several Linux distributions independently, including patches from the Debian project, and FreeBSD. These patches have been collected and merged together, and is now maintained from [@apalrd](https://github.com/apalrd) and from contributors here on Github.
 
-If you are interested in the mechanics of NAT64 and Stateless IP / ICMP Translation, see the [overview on the docs page](docs/README.md).
+**[User guide](docs/README.md)** · [MikroTik LTE/5G](docs/mikrotik.md) · [Install by platform](docs/install.md) · [Configuration](docs/configuration.md) · [Containers](docs/container/README.md) · [Metrics](docs/monitoring.md)
 
 ## Installation & Basic Configuration
 
-Pre-built statically linked binaries are available from [Releases](https://github.com/antongrizli/tayga/releases) for `amd64` and `arm64` architectures. Container images are also available.
+Start with the [deployment selector](docs/README.md) to choose CLAT, NAT64 or SIIT. The [installation guide](docs/install.md) covers signed releases, managed services, standalone binaries, OpenWrt, containers and source builds.
 
 ## Compiling
 
@@ -26,41 +26,7 @@ make
 
 This will build the `tayga` executable in the current directory.
 
-Next, if you would like dynamic maps to be persistent between `tayga` restarts, create a directory to store the dynamic.map file:
-
-```sh
-mkdir -p /var/db/tayga
-```
-
-Now create your site-specific `tayga.conf` configuration file.  The installed `tayga.conf.example` file can be copied to `tayga.conf` and modified to suit your site. Additionally, many example configurations are available in the [docs](docs/README.md).
-
-Before starting the `tayga` daemon, the routing setup on your system will need to be changed to send IPv4 and IPv6 packets to `tayga`.  First create the TUN network interface:
-
-```sh
-tayga --mktun
-```
-
-If `tayga` prints any errors, you will need to fix your config file before continuing. Otherwise, the new interface (`nat64` in this example) can be configured and the proper routes can be added to your system.
-
-Firewalling your NAT64 prefix from outside access is highly recommended:
-
-```sh
-ip6tables -A FORWARD -s 2001:db8:1::/48 -d 2001:db8:1:ffff::/96 -j ACCEPT
-ip6tables -A FORWARD -d 2001:db8:1:ffff::/96 -j DROP
-```
-
-At this point, you may start the `tayga` process:
-
-```sh
-tayga
-```
-
-Check your system log (`/var/log/syslog` or `/var/log/messages`) for status
-information.
-
-```sh
-tayga -d
-```
+Try the [isolated Linux lab](docs/configuration.md#manual-linux-setup) to validate the configuration and test a local TUN before changing routing. The [installation guide](docs/install.md) explains managed services and standalone builds.
 
 ## Hardware Offload & Performance (GSO / GRO)
 
@@ -668,7 +634,7 @@ logical WAN and inside interfaces whose L3 devices are distinct:
 
 ```sh
 sh /usr/libexec/tayga/configure.sh --mode=nat64 --pref64=fd64:100::/96 \
-  --tayga-ipv6=fd64::2 --tun-ipv6=fd64::1 --enable-dns64=yes --offload=off --workers=0 \
+  --tayga-ipv6=fd64::2 --tun-ipv6=fd64::1 --dns64=yes --offload=off --workers=0 \
   --output=/etc/tayga/managed-nat64.conf
 uci set tayga_managed.main.network_mode='managed'
 uci set tayga_managed.main.config='/etc/tayga/managed-nat64.conf'
