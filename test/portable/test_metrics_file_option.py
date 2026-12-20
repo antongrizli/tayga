@@ -27,6 +27,21 @@ class MetricsFileOptionTests(unittest.TestCase):
         return subprocess.run([str(BINARY), '--check-config', '-c', str(self.config), *args],
                               capture_output=True, text=True, env=environment)
 
+    def test_check_config_validates_external_maps(self):
+        path = self.config.parent / 'data/maps'
+        base = self.config.read_text()
+        for name in ('maps', str(path)):
+            with self.subTest(name=name):
+                self.config.write_text(base + f'map-file {name}\n')
+                self.assertNotEqual(self.run_tayga().returncode, 0)
+                path.write_text('map broken\n')
+                self.assertNotEqual(self.run_tayga().returncode, 0)
+                path.write_text('map 192.0.2.1 2001:db8::9\n')
+                self.assertNotEqual(self.run_tayga().returncode, 0)
+                path.write_text('map 192.0.2.9 2001:db8::9\n')
+                self.assertEqual(self.run_tayga().returncode, 0)
+                path.unlink()
+
     def test_relative_path_is_rejected(self):
         result = self.run_tayga('--metrics-file', 'm.prom')
         self.assertNotEqual(result.returncode, 0)

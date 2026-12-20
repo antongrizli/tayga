@@ -89,20 +89,18 @@ tdump = subprocess.Popen(
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(0.2)
 
-# Write scapy inject script into REPO (shared FS)
-inject_py = '/Users/antongrizli/Documents/MikroTik/tayga-clat-perf/test/_ptb_inject_inner.py'
-with open(inject_py, 'w') as f:
-    f.write(f'''import sys
+script = f'''import sys
 sys.path.insert(0, '/usr/lib/python3/dist-packages')
 import logging; logging.getLogger('scapy.runtime').setLevel(logging.ERROR)
 from scapy.all import *
 emb = IPv6(src='fd9b:64:1:ff::10', dst='64:ff9b::b00:2', nh=6, hlim=63)/TCP(sport=12345,dport=80,flags='S',seq=1000)
-ptb = Ether(src='{server0_mac}',dst='{rwan_mac}')/IPv6(src='64:ff9b::c000:201',dst='fd9b:64:1:fe::2',nh=58)/ICMPv6PacketTooBig(mtu=1280)/emb
+ptb = Ether(src='{server0_mac}',dst='{rwan_mac}')/IPv6(src='64:ff9b::c000:201',dst='fd9b:64:1:ff::10',nh=58)/ICMPv6PacketTooBig(mtu=1280)/emb
 sendp(ptb, iface='server0', verbose=0)
 print('PTB_SENT')
-''')
-
-out, err, rc = sh(f'ip netns exec server python3 {inject_py}')
+'''
+result = subprocess.run(['ip', 'netns', 'exec', 'server', 'python3', '-'],
+                        input=script, text=True, capture_output=True, check=True)
+out, err = result.stdout, result.stderr
 print(f'  Inject: {out.strip()}')
 if err.strip() and 'SyntaxWarning' not in err and 'iface' not in err:
     print(f'  Inject STDERR: {err.strip()[:300]}')
@@ -132,11 +130,5 @@ for line in log_str.splitlines()[-30:]:
 for ns in ['client','router','clatns','server']:
     sh(f'ip netns del {ns} 2>/dev/null')
 
-frag = any('unreachable' in l.lower() or ('3,' in l and '4,' in l) or 'frag' in l.lower() for l in lines)
-print()
-if frag:
-    print('[PASS] ICMPv4 Fragmentation-Needed confirmed — PTB translation works')
-elif lines:
-    print('[INFO] ICMP captured — check type/code above')
-else:
-    print('[INFO] No ICMP at rclat — TAYGA may route ICMPv4 differently (check log)')
+assert any('need to frag' in line.lower() and '1260' in line for line in lines), cap_out
+print('[PASS] ICMPv4 Fragmentation-Needed confirmed with MTU 1260')

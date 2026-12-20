@@ -318,6 +318,17 @@ def test_reloading():
 # These test cases where the map-file entries conflict with other entries
 # which cannot be dynamically modified. 
 # ---------------------------------------------------------------------------
+def start_before_conflict(previous):
+    # Startup requires a valid table. Submit the conflicting file via SIGHUP
+    # only after the daemon has installed the previous mappings.
+    replacement = test.tayga_conf.map_file_entries
+    test.tayga_conf.map_file_created = True
+    test.tayga_conf.map_file_entries = previous
+    test.reload()
+    test.tayga_conf.map_file_entries = replacement
+    test.reconf()
+
+
 def test_conflicts():
     global expect_sa, expect_da, expect_len, expect_proto, expect_data
     #Route pref64 to test system to avoid packet loops
@@ -340,9 +351,9 @@ def test_conflicts():
     ]
     # conf fle: [2->3]
     test.tayga_conf.map.append(f"{map_v4+2} {map_v6+3}")
-    test.reload()
+    start_before_conflict([f"{map_v4+1} {map_v6+1}"])
 
-    #[1->1] has no conflict and should load correctly
+    # The previous external pair must survive the rejected replacement.
     send_v4_mapped(map_v4+1, map_v6+1, "iter 1a: v4 1->1 present")
     send_v6_mapped(map_v6+1, map_v4+1, "iter 1a: v6 1->1 present")
     #[2->3] should take precedence
@@ -354,7 +365,7 @@ def test_conflicts():
     #Now, force reconf via SIGHUP and verify it has not modified behavior 
     test.reconf()
 
-    #[1->1] has no conflict and should load correctly
+    # The previous external pair must survive the rejected replacement.
     send_v4_mapped(map_v4+1, map_v6+1, "iter 1b: v4 1->1 present")
     send_v6_mapped(map_v6+1, map_v4+1, "iter 1b: v6 1->1 present")
     #[2->3] should take precedence
@@ -375,9 +386,9 @@ def test_conflicts():
     ]
     # conf fle: [2->3]
     test.tayga_conf.map.append(f"{map_v4+3} {map_v6+2}")
-    test.reload()
+    start_before_conflict([f"{map_v4+1} {map_v6+1}"])
 
-    #[1->1] has no conflict and should load correctly
+    # The previous external pair must survive the rejected replacement.
     send_v4_mapped(map_v4+1, map_v6+1, "iter 2a: v4 1->1 present")
     send_v6_mapped(map_v6+1, map_v4+1, "iter 2a: v6 1->1 present")
     #[3->2] should take precedence
@@ -389,7 +400,7 @@ def test_conflicts():
     #Now, force reconf via SIGHUP and verify it has not modified behavior 
     test.reconf()
 
-    #[1->1] has no conflict and should load correctly
+    # The previous external pair must survive the rejected replacement.
     send_v4_mapped(map_v4+1, map_v6+1, "iter 2b: v4 1->1 present")
     send_v6_mapped(map_v6+1, map_v4+1, "iter 2b: v6 1->1 present")
     #[3->2] should take precedence
@@ -410,9 +421,9 @@ def test_conflicts():
     ]
     # conf fle: [2->3]
     test.tayga_conf.map.append(f"{map_v4+2} {map_v6+2}")
-    test.reload()
+    start_before_conflict([f"{map_v4+1} {map_v6+1}"])
 
-    #[1->1] has no conflict and should load correctly
+    # The previous external pair must survive the rejected replacement.
     send_v4_mapped(map_v4+1, map_v6+1, "iter 3a: v4 1->1 present")
     send_v6_mapped(map_v6+1, map_v4+1, "iter 3a: v6 1->1 present")
     #[2->2] should load either way
@@ -424,7 +435,7 @@ def test_conflicts():
     #Now, force reconf via SIGHUP and verify it has not modified behavior 
     test.reconf()
 
-    #[1->1] has no conflict and should load correctly
+    # The previous external pair must survive the rejected replacement.
     send_v4_mapped(map_v4+1, map_v6+1, "iter 3b: v4 1->1 present")
     send_v6_mapped(map_v6+1, map_v4+1, "iter 3b: v6 1->1 present")
     #[2->2] should load either way
@@ -440,7 +451,7 @@ def test_conflicts():
     ]
     test.reconf()
 
-    #[1->1] has no conflict and should load correctly
+    # The previous external pair must survive the rejected replacement.
     send_v4_mapped(map_v4+1, map_v6+1, "iter 3c: v4 1->1 present")
     send_v6_mapped(map_v6+1, map_v4+1, "iter 3c: v6 1->1 present")
     #[2->2] should remain since it is from the conf file
@@ -461,9 +472,9 @@ def test_conflicts():
     ]
     # conf fle: [2->3]
     test.tayga_conf.map.append(f"{map_v4+2} {map_v6+2}")
-    test.reload()
+    start_before_conflict([])
 
-    # addresses 1 should be overwritten since they overlap with conf file
+    # Neither conflicting external rule may be installed.
     send_v4_rejected(map_v4+1,         "iter 4a: v4 1 absent")
     send_v6_rejected(map_v6+1,         "iter 4a: v6 1 absent")
     #[2->2] should load from conf file
@@ -475,7 +486,7 @@ def test_conflicts():
     #Now, force reconf via SIGHUP and verify it has not modified behavior 
     test.reconf()
 
-    # addresses 1 should be overwritten since they overlap with conf file
+    # Neither conflicting external rule may be installed.
     send_v4_rejected(map_v4+1,         "iter 4b: v4 1 absent")
     send_v6_rejected(map_v6+1,         "iter 4b: v6 1 absent")
     #[2->2] should load from conf file
@@ -488,7 +499,7 @@ def test_conflicts():
     # map file: [1->1]
     test.tayga_conf.map_file_entries = []
     test.reconf()
-    # addresses 1 should be overwritten since they overlap with conf file
+    # Neither conflicting external rule may be installed.
     send_v4_rejected(map_v4+1,         "iter 4c: v4 1 absent")
     send_v6_rejected(map_v6+1,         "iter 4c: v6 1 absent")
     #[2->2] should load from conf file
@@ -506,7 +517,7 @@ def test_conflicts():
     test.tayga_conf.map_file_entries = [
         f"{test.tayga_ipv4} {map_v6+2}"
     ]
-    test.reload()
+    start_before_conflict([])
 
     # Tayga will kick back 'ICMP Protocol Unreachable' in this case
     # and not allow the mapping to be created (no v6->v4 path)
@@ -552,9 +563,9 @@ def test_conflicts():
         f"{map_v4+1} {map_v6+1}",
         f"{map_v4+2} 3fff:6464::69",
     ]
-    test.reload()
+    start_before_conflict([f"{map_v4+1} {map_v6+1}"])
 
-    #[1->1] has no conflict and should load correctly
+    # The previous external pair must survive the rejected replacement.
     send_v4_mapped(map_v4+1, map_v6+1, "iter 6a: v4 1->1 present")
     send_v6_mapped(map_v6+1, map_v4+1, "iter 6a: v6 1->1 present")
     #[2->pref64] should not exist at all
@@ -564,7 +575,7 @@ def test_conflicts():
 
     #Now, force reconf via SIGHUP and verify it has not modified behavior 
     test.reconf()
-    #[1->1] has no conflict and should load correctly
+    # The previous external pair must survive the rejected replacement.
     send_v4_mapped(map_v4+1, map_v6+1, "iter 6b: v4 1->1 present")
     send_v6_mapped(map_v6+1, map_v4+1, "iter 6b: v6 1->1 present")
     #[2->pref64] should not exist at all
@@ -578,7 +589,7 @@ def test_conflicts():
         f"{map_v4+1} {map_v6+1}",
         f"172.16.0.50 {map_v6+2}",
     ]
-    test.reload()
+    start_before_conflict([f"{map_v4+1} {map_v6+1}"])
     send_v4_mapped(map_v4+1, map_v6+1, "iter 7a: v4 1->1 present")
     send_v6_mapped(map_v6+1, map_v4+1, "iter 7a: v6 1->1 present")
     send_v6_rejected(map_v6+2,         "iter 7a: v6 dynamic-pool overlap absent")

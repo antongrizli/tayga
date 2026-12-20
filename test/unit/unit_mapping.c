@@ -206,8 +206,11 @@ static void test_eam(void)
     check_pair("198.51.100.91", "2001:db8:aaaa::1");
     strcpy(gcfg.map_file,"mapping-reload.conf");gcfg.maps_immutable=0;
     overlap=fopen(gcfg.map_file,"w");assert(overlap);
-    fputs("map 198.51.100.92 2001:db8:aaaa::2\nmap 192.0.2.254 2001:db8:bbbb::1\n",overlap);fclose(overlap);
-    assert(addrmap_reload()==0); /* Conflicting fixed/self entries are skipped. */
+    fputs("map 198.51.100.92 2001:db8:aaaa::2\n",overlap);fclose(overlap);
+    assert(addrmap_reload()==0);
+    overlap=fopen(gcfg.map_file,"w");assert(overlap);
+    fputs("map 198.51.100.92 2001:db8:aaaa::3\nmap 192.0.2.254 2001:db8:bbbb::1\n",overlap);fclose(overlap);
+    assert(addrmap_reload()==ERROR_REJECT); /* A conflict rejects the whole file. */
     check_pair("198.51.100.90", "2001:db8:aaaa::");
     check_pair("198.51.100.92", "2001:db8:aaaa::2");
     struct in_addr local;struct in6_addr unused;

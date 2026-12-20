@@ -61,11 +61,15 @@ static struct map_dynamic *alloc_map_dynamic(const struct in6_addr *addr6,
 	return d;
 }
 
-static void move_to_mapped(struct map_dynamic *d, struct dynamic_pool *pool)
+static int move_to_mapped(struct map_dynamic *d, struct dynamic_pool *pool)
 {
-	insert_map4(&d->map4, NULL);
-	insert_map6(&d->map6, NULL);
+	if (insert_map4(&d->map4, NULL) < 0 || insert_map6(&d->map6, NULL) < 0) {
+		list_del(&d->map4.list);
+		dynamic_evict_lease(pool, d);
+		return ERROR_REJECT;
+	}
 	list_add(&d->list, &pool->mapped_list);
+	return ERROR_NONE;
 }
 
 static void move_to_dormant(struct map_dynamic *d, struct dynamic_pool *pool)
@@ -199,7 +203,8 @@ struct map6 *assign_dynamic(const struct in6_addr *addr6)
 	gcfg.map_write_pending = 1;
 
 activate:
-	move_to_mapped(d, pool);
+	if (move_to_mapped(d, pool) != ERROR_NONE)
+		return NULL;
 	return &d->map6;
 }
 
@@ -387,9 +392,10 @@ malformed:
 			d->last_use = now - gcfg.dyn_min_lease;
 		}
 	} else {
-		while (!list_empty(&pool->dormant_list)) {
-			d = list_entry(pool->dormant_list.next,
-					struct map_dynamic, list);
+		/* Activation moves the lease or frees it on an insertion conflict. */
+		struct list_head *next;
+		list_for_each_safe(entry, next, &pool->dormant_list) {
+			d = list_entry(entry, struct map_dynamic, list);
 			if (d->last_use + gcfg.dyn_min_lease < now)
 				break;
 			move_to_mapped(d, pool);

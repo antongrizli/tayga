@@ -255,6 +255,13 @@ static void signal_read(void)
 		if (sig == SIGHUP) {
 			slog(LOG_INFO, "Received SIGHUP, reloading configuration\n");
 			int reload_result = ERROR_REJECT;
+			/* A chroot or privilege drop may leave only map-file readable.
+			 * Never retry a rejected transaction against the old config. */
+			if (gcfg.map_file[0] && (!grt.conffile || access(grt.conffile, R_OK))) {
+				if (addrmap_reload() != ERROR_NONE)
+					slog(LOG_WARNING, "Map-only reload failed; retaining previous mappings\n");
+				continue;
+			}
 			if (grt.conffile) {
 #ifdef __linux__
 				pause_workers_for_reload();
@@ -269,10 +276,7 @@ static void signal_read(void)
 				if (gcfg.dynamic_pool)
 					dynamic_maint(gcfg.dynamic_pool, 1);
 			} else {
-				slog(LOG_WARNING, "Full config reload failed; falling back to map-file reload\n");
-				addrmap_reload();
-				if (gcfg.dynamic_pool)
-					dynamic_maint(gcfg.dynamic_pool, 1);
+				slog(LOG_WARNING, "Configuration reload failed; retaining previous mappings\n");
 			}
 			continue;
 		}
@@ -288,9 +292,6 @@ static void signal_read(void)
 			continue;
 		}
 		/* For any other signal prepare to exit cleanly */
-		if (gcfg.dynamic_pool) {
-			dynamic_maint(gcfg.dynamic_pool, 1);
-		}
 		slog(LOG_NOTICE, "Exiting on signal %d\n", sig);
 		atomic_store_explicit(&g_shutdown, true, memory_order_relaxed);
 		break;
@@ -1014,6 +1015,8 @@ static int run_event_loop(uint8_t *recv_buf)
 		if (ret > 0) {
 			if (pollfds[0].revents)
 				signal_read();
+			if (atomic_load_explicit(&g_shutdown, memory_order_relaxed))
+				break;
 			if (pollfds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
 				tun_io_fail("main TUN poll reported a failed descriptor", EIO);
 				exit_code = 1;
@@ -1094,8 +1097,19 @@ int main(int argc, char **argv)
 	setup_runtime_paths(&opts);
 	if (config_validate() < 0)
 		return 1;
-	if (opts.check_config)
-		return 0;
+	if (opts.check_config) {
+		const char *path = gcfg.map_file;
+		char joined[PATH_MAX];
+		/* Match setup_data_dir without creating or changing directories. */
+		if (*path && *path != '/') {
+			const char *dir = gcfg.data_dir[0] ? gcfg.data_dir : "/";
+			int n = snprintf(joined, sizeof(joined), "%s/%s", dir, path);
+			if (n < 0 || (size_t)n >= sizeof(joined))
+				die("map-file path too long");
+			path = joined;
+		}
+		return addrmap_load_file(&gcfg, path) != ERROR_NONE;
+	}
 
 	if (opts.do_mktun || opts.do_rmtun) {
 		if (opts.user)
@@ -1195,6 +1209,9 @@ int main(int argc, char **argv)
 	for (int i = 0; i < gcfg.workers; i++)
 		pthread_join(gcfg.threads[i], NULL);
 #endif
+	/* No more packet processing can create or refresh a lease. */
+	if (gcfg.dynamic_pool)
+		dynamic_maint(gcfg.dynamic_pool, 1);
 	if (atomic_load_explicit(&g_tun_io_failure, memory_order_relaxed) || atomic_load(&g_tun_tx_fatal))
 		exit_code = 1;
 	if (gcfg.async_tun && !gcfg.workers && async_tun_finish() < 0) exit_code = 1;

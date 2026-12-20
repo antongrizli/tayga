@@ -574,6 +574,8 @@ int map_ip6_to_ip4(struct in_addr *addr4, const struct in6_addr *addr6, int dyn_
 int map_ip6_to_ip4_hairpin(struct in_addr *addr4, const struct in6_addr *addr6);
 void addrmap_maint(void);
 void addrmap_flush_cache_locked(void);
+int addrmap_file_conflicts_pool(struct config *target, struct dynamic_pool *pool);
+int addrmap_load_file(struct config *target, const char *path);
 int addrmap_reload(void);
 
 /* conffile.c */

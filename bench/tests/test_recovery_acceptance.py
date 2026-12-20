@@ -42,7 +42,9 @@ class RecoveryTests(unittest.TestCase):
                 doc=result(direction,'0','auto',rate)
                 doc.update(clients=4,expected_clients=4,workers=3,duration_seconds=20,warmup_seconds=5,
                            offload_effective='udp',client_port_base=40100,source_tree_sha256=tree,
-                           perf_mode='none',interface_deltas={'client':{'lan0':{way:dict(dropped=0,errors=0) for way in ('rx','tx')}}})
+                           perf_mode='none',interface_deltas={
+                               ns:{'lan0':{way:dict(dropped=0,errors=0) for way in ('rx','tx')}}
+                               for ns in ('client','router','clatns','server')})
                 (path/'result.json').write_text(json.dumps(doc))
                 # Reuse the comparison loader's historical defaults, so a test
                 # fixture has the same complete identity as a real result.
@@ -79,6 +81,18 @@ class RecoveryTests(unittest.TestCase):
         # Earlier four lifetime drops are not measurement-window drops.
         report=self.report();self.assertTrue(report['passed'],report['errors'])
         self.assertEqual(report['samples']['candidate'][0]['retransmits_per_sent_gb'],1)
+
+    def test_missing_interface_evidence_rejects_sample(self):
+        original = json.loads((self.path / 'result.json').read_text())['interface_deltas']
+        for bad in (None, {}, {'lan0': None}, {'lan0': {'rx': {}, 'tx': {}}}, 'missing'):
+            with self.subTest(bad=bad):
+                counters = dict(original, router=bad)
+                if bad == 'missing':
+                    del counters['router']
+                self.change('result.json', lambda d: d.update(interface_deltas=counters))
+                report = self.report()
+                self.assertFalse(report['product_accepted'])
+                self.assertTrue(any('router' in e for e in report['errors']))
 
     def test_insufficient_repeats_and_missing_upload_fail(self):
         self.assertFalse(self.report(repeats=5)['passed'])
