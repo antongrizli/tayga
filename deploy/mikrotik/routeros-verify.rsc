@@ -13,7 +13,8 @@
 :put "============================================================"
 
 # --- 1. Container Running State ---
-:local conts [/container/find where comment~"^\\[tayga-unified"]
+:local owned "^\\[tayga-unified(:[a-z0-9:-]+)?\\]"
+:local conts [/container/find where comment~$owned]
 :if ([:len $conts] = 0) do={
     :put " [FAIL] No TAYGA container found."
 } else={
@@ -30,11 +31,24 @@
 }
 
 # --- 2. VETH Interface Status ---
-:local veths [/interface/veth/find where comment~"^\\[tayga-unified"]
+:local veths [/interface/veth/find where comment~$owned]
 :foreach v in=$veths do={
     :local vName [/interface/veth/get $v name]
     :local vRunning [/interface/veth/get $v running]
     :put (" [INFO] Interface " . $vName . ": running=" . $vRunning)
+}
+
+# Snapshot only. Never change acceleration on a router with unknown policy
+# routing, queues or IPsec. ICMP probes below cannot prove acceleration.
+:do {
+    :local rules [:len [/ipv6/firewall/filter/find where chain=forward and action=fasttrack-connection and !disabled and !invalid]]
+    :local conns [:len [/ipv6/firewall/connection/find where src-address in fd9b:64:1::/48 and srcnat and fasttrack]]
+    :local orig [:len [/ipv6/firewall/connection/find where src-address in fd9b:64:1::/48 and srcnat and fasttrack and orig-fasttrack-packets>0]]
+    :local repl [:len [/ipv6/firewall/connection/find where src-address in fd9b:64:1::/48 and srcnat and fasttrack and repl-fasttrack-packets>0]]
+    :put (" [INFO] IPv6 FastTrack rules=" . $rules . ", CLAT NAT66 tracked with FastTrack=" . $conns)
+    :put (" [INFO] CLAT flows with accelerated packets: original=" . $orig . ", reply=" . $repl)
+} on-error={
+    :put " [INFO] IPv6 FastTrack counters unavailable on this RouterOS version."
 }
 
 # --- 3. End-to-End Connectivity Pings (using numeric packet counts) ---
@@ -56,10 +70,10 @@
 
 # --- 4. Active Routes ---
 :put "--> Active TAYGA IPv4 Routes:"
-/ip/route/print where comment~"^\\[tayga-unified"
+/ip/route/print where comment~$owned
 
 :put "--> Active TAYGA IPv6 Routes:"
-/ipv6/route/print where comment~"^\\[tayga-unified"
+/ipv6/route/print where comment~$owned
 
 # --- 5. Container Logs (Last 15 lines) ---
 :put "--> Recent Container Log Entries:"

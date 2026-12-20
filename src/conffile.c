@@ -1315,7 +1315,8 @@ int config_reload(const char *conffile)
 	staged.tun_steering_flows = gcfg.tun_steering_flows;
 
 	if (config_read((char *)conffile) != ERROR_NONE ||
-	    config_validate_internal(0) != ERROR_NONE) {
+	    config_validate_internal(0) != ERROR_NONE ||
+	    addrmap_load_file(&staged, staged.map_file) != ERROR_NONE) {
 		config_free();
 		cfg_target = &gcfg;
 		hash_bits_explicit = saved_hash_bits_explicit;
@@ -1345,6 +1346,18 @@ int config_reload(const char *conffile)
 	INIT_LIST_HEAD(&old_map6);
 
 	pthread_mutex_lock(&gcfg.map_mutex);
+	int keep_pool = gcfg.dynamic_pool && staged.dynamic_pool &&
+		gcfg.dynamic_pool->map4.addr.s_addr == staged.dynamic_pool->map4.addr.s_addr &&
+		gcfg.dynamic_pool->map4.prefix_len == staged.dynamic_pool->map4.prefix_len;
+	if (keep_pool && staged.map_file[0] &&
+	    addrmap_file_conflicts_pool(&staged, gcfg.dynamic_pool)) {
+		pthread_mutex_unlock(&gcfg.map_mutex);
+		slog(LOG_ERR, "MAP-FILE: conflict with active lease\n");
+		cfg_target = &staged;
+		config_free();
+		cfg_target = &gcfg;
+		return ERROR_REJECT;
+	}
 	pthread_mutex_lock(&gcfg.cache_mutex);
 
 	/* Report ageouts before mutating maps/dynamic_pool so find_map4() can
@@ -1354,12 +1367,7 @@ int config_reload(const char *conffile)
 	move_list_entries(&old_map4, &gcfg.map4_list);
 	move_list_entries(&old_map6, &gcfg.map6_list);
 
-	int keep_pool = 0;
-	if (gcfg.dynamic_pool && staged.dynamic_pool &&
-	    gcfg.dynamic_pool->map4.addr.s_addr == staged.dynamic_pool->map4.addr.s_addr &&
-	    gcfg.dynamic_pool->map4.prefix_len == staged.dynamic_pool->map4.prefix_len) {
-		/* Keep existing dynamic pool and its active leases. */
-		keep_pool = 1;
+	if (keep_pool) {
 		list_del(&staged.dynamic_pool->map4.list);
 		dynamic_free_pool(staged.dynamic_pool);
 		staged.dynamic_pool = NULL;
@@ -1381,12 +1389,21 @@ int config_reload(const char *conffile)
 			struct map_dynamic *d = list_entry(entry, struct map_dynamic, list);
 			list_del(&d->map4.list);
 			list_del(&d->map6.list);
-			if (insert_map4_to(&gcfg.map4_list, &d->map4, NULL) < 0 ||
+			if (find_map4(&d->map4.addr) != &gcfg.dynamic_pool->map4 ||
+			    insert_map4_to(&gcfg.map4_list, &d->map4, NULL) < 0 ||
 			    insert_map6_to(&gcfg.map6_list, &d->map6, NULL) < 0) {
 				list_del(&d->map4.list);
 				list_del(&d->map6.list);
 				dynamic_evict_lease(gcfg.dynamic_pool, d);
 			}
+		}
+		/* Dormant leases are absent from both lookup tables. Check them
+		 * before either reactivation or reuse by a different client. */
+		list_for_each_safe(entry, next, &gcfg.dynamic_pool->dormant_list) {
+			struct map_dynamic *d = list_entry(entry, struct map_dynamic, list);
+			if (find_map4(&d->map4.addr) != &gcfg.dynamic_pool->map4 ||
+			    find_map6(&d->map6.addr))
+				dynamic_evict_lease(gcfg.dynamic_pool, d);
 		}
 		gcfg.dynamic_pool->scan_exhausted = 0;
 	}
@@ -1439,9 +1456,6 @@ int config_reload(const char *conffile)
 	cfg_target = &staged;
 	config_free();
 	cfg_target = &gcfg;
-
-	if (gcfg.map_file[0])
-		addrmap_reload();
 
 	return ERROR_NONE;
 }

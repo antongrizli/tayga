@@ -1222,17 +1222,99 @@ void addrmap_flush_cache_locked(void)
 	addrmap_invalidate_front();
 }
 
-int addrmap_reload(void)
+/* The staged pool has no leases yet. Its IPv4 range was checked in full,
+ * but external IPv6 rules must also respect the leases we are retaining.
+ * Caller holds map_mutex. */
+int addrmap_file_conflicts_pool(struct config *target, struct dynamic_pool *pool)
 {
-	if (!gcfg.map_file[0]) return ERROR_NONE;
-	#ifdef ADDRMAP_TEST_HOOK
+	struct list_head *entry, *lease;
+	list_for_each(entry, &target->map4_list) {
+		struct map4 *m = list_entry(entry, struct map4, list);
+		if (!is_file_map4(m))
+			continue;
+		struct map_static *file = container_of(m, struct map_static, map4);
+		list_for_each(lease, &pool->mapped_list) {
+			struct map_dynamic *d = list_entry(lease, struct map_dynamic, list);
+			if (map6_overlaps(&file->map6, &d->map6))
+				return 1;
+		}
+	}
+	return 0;
+}
+
+static int validate_file_maps(struct config *target, struct list_head *staged)
+{
+	struct list_head *entry;
+	list_for_each(entry, staged) {
+		struct map_static *m = list_entry(entry, struct map_static, map4.list);
+		int conflict = 0;
+		struct list_head *fixed;
+		list_for_each(fixed, &target->map4_list) {
+			struct map4 *f = list_entry(fixed, struct map4, list);
+			if (!is_file_map4(f) &&
+			    ((f->prefix_len == m->map4.prefix_len &&
+			      f->addr.s_addr == m->map4.addr.s_addr) ||
+			     (f->type == MAP_TYPE_DYNAMIC_POOL &&
+			      ((m->map4.addr.s_addr & f->mask.s_addr) == f->addr.s_addr ||
+			       (f->addr.s_addr & m->map4.mask.s_addr) == m->map4.addr.s_addr)))) {
+				conflict = 1;
+				break;
+			}
+		}
+		if (!conflict) {
+			list_for_each(fixed, &target->map6_list) {
+				struct map6 *f = list_entry(fixed, struct map6, list);
+				int file = f->type == MAP_TYPE_STATIC &&
+					container_of(f, struct map_static, map6)->origin == MAP_ORIGIN_MAPFILE;
+				if (!file && map6_overlaps(f, &m->map6)) {
+					conflict = 1;
+					break;
+				}
+			}
+		}
+		if (conflict) {
+			slog(LOG_ERR, "MAP-FILE: mapping conflict on line %d\n", m->line_no);
+			return ERROR_REJECT;
+		}
+	}
+	return ERROR_NONE;
+}
+
+/* Validation guarantees both inserts succeed. The intrusive lists do
+ * not allocate memory during publication. */
+static void publish_file_maps(struct config *target, struct list_head *staged)
+{
+	struct list_head *entry, *next;
+	list_for_each_safe(entry, next, &target->map4_list) {
+		struct map4 *m = list_entry(entry, struct map4, list);
+		if (is_file_map4(m)) {
+			struct map_static *s = container_of(m, struct map_static, map4);
+			list_del(&s->map4.list);
+			list_del(&s->map6.list);
+			free(s);
+		}
+	}
+	list_for_each_safe(entry, next, staged) {
+		struct map_static *m = list_entry(entry, struct map_static, map4.list);
+		list_del(entry);
+		insert_map4_to(&target->map4_list, &m->map4, NULL);
+		insert_map6_to(&target->map6_list, &m->map6, NULL);
+	}
+}
+
+/* A staged configuration is private. A live replacement must validate and
+ * publish under the same map lock, without holding it during file I/O. */
+int addrmap_load_file(struct config *target, const char *path)
+{
+	if (!path[0]) return ERROR_NONE;
+#ifdef ADDRMAP_TEST_HOOK
 	extern FILE *addrmap_test_open_file(const char *path);
-	FILE *in = addrmap_test_open_file(gcfg.map_file);
+	FILE *in = addrmap_test_open_file(path);
 #else
-	FILE *in = fopen(gcfg.map_file, "r");
+	FILE *in = fopen(path, "r");
 #endif
 	if (!in) {
-		slog(LOG_ERR, "MAP-FILE: cannot open %s: %s\n", gcfg.map_file, strerror(errno));
+		slog(LOG_ERR, "MAP-FILE: cannot open %s: %s\n", path, strerror(errno));
 		return ERROR_REJECT;
 	}
 	LIST_HEAD(staged);
@@ -1269,62 +1351,23 @@ int addrmap_reload(void)
 	if (ferror(in)) failed = 1;
 	if (fclose(in)) failed = 1;
 	if (!failed) {
-		pthread_mutex_lock(&gcfg.map_mutex);
-		list_for_each_safe(entry, next, &staged) {
-			struct map_static *m = list_entry(entry, struct map_static, map4.list);
-			int conflict = 0;
-			struct list_head *fixed;
-			list_for_each(fixed, &gcfg.map4_list) {
-				struct map4 *f = list_entry(fixed, struct map4, list);
-				if (!is_file_map4(f) &&
-				    ((f->prefix_len == m->map4.prefix_len &&
-				      f->addr.s_addr == m->map4.addr.s_addr) ||
-				     (f->type == MAP_TYPE_DYNAMIC_POOL &&
-				      ((m->map4.addr.s_addr & f->mask.s_addr) == f->addr.s_addr ||
-				       (f->addr.s_addr & m->map4.mask.s_addr) == m->map4.addr.s_addr)))) {
-					conflict = 1;
-					break;
-				}
-			}
-			if (!conflict) {
-				list_for_each(fixed, &gcfg.map6_list) {
-					struct map6 *f = list_entry(fixed, struct map6, list);
-					int file = f->type == MAP_TYPE_STATIC &&
-						container_of(f, struct map_static, map6)->origin == MAP_ORIGIN_MAPFILE;
-					if (!file && map6_overlaps(f, &m->map6)) {
-						conflict = 1;
-						break;
-					}
-				}
-			}
-			if (conflict) {
-				slog(LOG_ERR, "MAP-FILE: Entry on line %d conflicts with static conf-file mapping; skipping\n", m->line_no);
-				list_del(entry);
-				free(m);
+		int live = target == &gcfg;
+		if (live)
+			pthread_mutex_lock(&gcfg.map_mutex);
+		failed = validate_file_maps(target, &staged) != ERROR_NONE;
+		if (!failed) {
+			if (live)
+				pthread_mutex_lock(&gcfg.cache_mutex);
+			publish_file_maps(target, &staged);
+			if (live) {
+				addrmap_flush_cache_locked();
+				if (gcfg.dynamic_pool)
+					gcfg.dynamic_pool->scan_exhausted = 0;
+				pthread_mutex_unlock(&gcfg.cache_mutex);
 			}
 		}
-		pthread_mutex_lock(&gcfg.cache_mutex);
-		list_for_each_safe(entry, next, &gcfg.map4_list) {
-			struct map4 *m = list_entry(entry, struct map4, list);
-			if (is_file_map4(m)) {
-				struct map_static *s = container_of(m, struct map_static, map4);
-				list_del(&s->map4.list);
-				list_del(&s->map6.list);
-				free(s);
-			}
-		}
-		list_for_each_safe(entry, next, &staged) {
-			struct map_static *m = list_entry(entry, struct map_static, map4.list);
-			list_del(entry);
-			insert_map4(&m->map4, NULL);
-			insert_map6(&m->map6, NULL);
-		}
-		/* Flush active cache atomically under both map_mutex and cache_mutex */
-		addrmap_flush_cache_locked();
-		if (gcfg.dynamic_pool)
-			gcfg.dynamic_pool->scan_exhausted = 0;
-		pthread_mutex_unlock(&gcfg.cache_mutex);
-		pthread_mutex_unlock(&gcfg.map_mutex);
+		if (live)
+			pthread_mutex_unlock(&gcfg.map_mutex);
 	}
 	list_for_each_safe(entry, next, &staged) {
 		struct map_static *m = list_entry(entry, struct map_static, map4.list);
@@ -1333,4 +1376,9 @@ int addrmap_reload(void)
 	}
 	if (failed) slog(LOG_ERR, "MAP-FILE: reload rejected near line %d; previous mappings retained\n", lineno);
 	return failed ? ERROR_REJECT : ERROR_NONE;
+}
+
+int addrmap_reload(void)
+{
+	return addrmap_load_file(&gcfg, gcfg.map_file);
 }

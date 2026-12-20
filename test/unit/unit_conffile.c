@@ -1671,7 +1671,57 @@ static void test_config_reload(void) {
     pthread_mutex_destroy(&gcfg.map_mutex);
 }
 
-static void test_config_reload_dynamic_pool(void) {
+static void test_external_reload(void) {
+    char conf[] = "external.conf";
+    const char *path = "external.map";
+    config_init();
+    pthread_mutex_init(&gcfg.map_mutex, NULL);
+    pthread_mutex_init(&gcfg.cache_mutex, NULL);
+    FILE *f = fopen(conf, "w");
+    fputs("tun-device nat64\nipv4-addr 192.0.2.1\nipv6-addr 2001:db8::1\n"
+          "prefix 64:ff9b::/96\ncache-size 0\nmap-file external.map\n", f);
+    fclose(f);
+    f = fopen(path, "w");
+    fputs("map 192.0.2.9 2001:db8::9\n", f);
+    fclose(f);
+    getenv_case = 1;
+    expect(config_read(conf) == 0 && config_validate() == 0 && addrmap_reload() == 0,
+           "External mapping loaded");
+    struct in_addr ip;
+    struct in6_addr actual, original;
+    inet_pton(AF_INET, "192.0.2.9", &ip);
+    inet_pton(AF_INET6, "2001:db8::9", &original);
+    f = fopen(conf, "a");
+    fputs("offlink-mtu 1450\n", f);
+    fclose(f);
+    int mtu = gcfg.ipv6_offlink_mtu;
+    f = fopen(path, "w");
+    fputs("map broken\n", f);
+    fclose(f);
+    for (int missing = 0; missing <= 1; ++missing) {
+        if (missing) unlink(path);
+        getenv_case = 1;
+        expect(config_reload(conf) == ERROR_REJECT, "Reject bad external file on full reload");
+        expect(gcfg.ipv6_offlink_mtu == mtu, "Retain scalar settings on failed reload");
+        expect(map_ip4_to_ip6(&actual, &ip) == 0 && IN6_ARE_ADDR_EQUAL(&actual, &original),
+               "Retain external mapping on failed reload");
+    }
+    f = fopen(path, "w");
+    fputs("map 192.0.2.9 2001:db8::99\n", f);
+    fclose(f);
+    getenv_case = 1;
+    expect(config_reload(conf) == 0 && gcfg.ipv6_offlink_mtu == 1450, "Retry valid reload");
+    inet_pton(AF_INET6, "2001:db8::99", &original);
+    expect(map_ip4_to_ip6(&actual, &ip) == 0 && IN6_ARE_ADDR_EQUAL(&actual, &original),
+           "Publish replacement on successful retry");
+    unlink(path);
+    unlink(conf);
+    config_free();
+    pthread_mutex_destroy(&gcfg.cache_mutex);
+    pthread_mutex_destroy(&gcfg.map_mutex);
+}
+
+static void test_config_reload_dynamic_pool(int dormant) {
     char conffile[] = "/tmp/tayga_unit_reload_dyn.conf";
     FILE *fd;
 
@@ -1716,6 +1766,25 @@ static void test_config_reload_dynamic_pool(void) {
     expectl(dyn->last_use, 4242, "SEC-03: d->last_use preserved from cache entry");
     expect(list_empty(&gcfg.cache_active), "Active cache empty after reload");
 
+    if (!dormant) {
+        fd = fopen(conffile, "a");
+        fputs("map-file lease-conflict.map\n", fd);
+        fclose(fd);
+        fd = fopen("lease-conflict.map", "w");
+        fputs("map 192.0.2.9 2001:db8::1234\n", fd);
+        fclose(fd);
+        getenv_case = 1;
+        expect(config_reload(conffile) == ERROR_REJECT, "File cannot displace active IPv6 lease");
+        expect(find_map4(&mapped4) == m4 && !gcfg.map_file[0], "Retain lease and previous path");
+        unlink("lease-conflict.map");
+    }
+    if (dormant) {
+        now = dyn->last_use + gcfg.dyn_min_lease + 1;
+        gcfg.data_dir[0] = 0;
+        dynamic_maint(gcfg.dynamic_pool, 0);
+        expect(!list_empty(&gcfg.dynamic_pool->dormant_list), "Lease became dormant");
+    }
+    struct in_addr reserved = mapped4;
     /* 2. Reload introducing a static map overlapping the active dynamic lease IPv4 */
     fd = fopen(conffile, "w");
     expect(fd != NULL, "Open colliding static map reload conf");
@@ -1737,6 +1806,14 @@ static void test_config_reload_dynamic_pool(void) {
 
     /* 3. Allocate again, then reload with a completely different dynamic-pool */
     expect(map_ip6_to_ip4(&mapped4, &client6, 1) == 0, "Re-allocate lease before pool change");
+    expect(mapped4.s_addr != reserved.s_addr, "Static IPv4 cannot be reactivated");
+    struct in6_addr actual, owner;
+    inet_pton(AF_INET6, "2001:db8::9999", &owner);
+    expect(map_ip4_to_ip6(&actual, &reserved) == 0 && IN6_ARE_ADDR_EQUAL(&actual, &owner),
+           "Reverse lookup still belongs to the static owner");
+    addrmap_flush_cache_locked();
+    expect(map_ip4_to_ip6(&actual, &mapped4) == 0 && IN6_ARE_ADDR_EQUAL(&actual, &client6),
+           "New lease survives cache flush");
     fd = fopen(conffile, "w");
     expect(fd != NULL, "Open changed dynamic-pool conf");
     fputs("tun-device nat64\n"
@@ -1819,7 +1896,9 @@ int main(void) {
     /* Test function for config_validate */
     test_config_validate();
     test_config_reload();
-    test_config_reload_dynamic_pool();
+    test_config_reload_dynamic_pool(0);
+    test_config_reload_dynamic_pool(1);
+    test_external_reload();
     test_ipv6_addr_with_shorter_eam();
 
     /* Clean up all configuration allocations before exit */

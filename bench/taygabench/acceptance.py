@@ -124,16 +124,22 @@ def sample(path, steering, diagnostic=False):
         out['worker_shares']=[x/sum(workers) if sum(workers) else 0 for x in workers]
         # This is a traffic-share gate, not proof of an exact flow distribution.
         if steering=='flows' and min(out['worker_shares'])<.20:errors.append('directional worker share below 20%')
-        interfaces=doc['interface_deltas']
-        if not interfaces: raise ValueError('missing interface drop evidence')
-        drops=0
-        for links in interfaces.values():
-            for counters in links.values():
-                for way in ('rx','tx'):
-                    for kind in ('dropped','errors'):
-                        value=counters[way][kind]
-                        if value<0:raise ValueError('interface counter reset')
-                        drops+=value
+        interfaces = doc.get('interface_deltas')
+        if not isinstance(interfaces, dict):
+            raise ValueError('missing interface drop evidence')
+        drops = 0
+        for ns in ('client', 'router', 'clatns', 'server'):
+            links = interfaces.get(ns)
+            if not isinstance(links, dict) or not links:
+                raise ValueError(f'{ns}: missing interface counters')
+            for device, counters in links.items():
+                for way in ('rx', 'tx'):
+                    fields = counters.get(way) if isinstance(counters, dict) else None
+                    for kind in ('dropped', 'errors'):
+                        value = fields.get(kind) if isinstance(fields, dict) else None
+                        if type(value) is not int or value < 0:
+                            raise ValueError(f'{ns}/{device}: invalid {way} {kind} counter')
+                        drops += value
         out['interface_drops_and_errors']=drops
         if drops:errors.append('interface drops/errors in measured window')
         files=sorted(parent.glob('client-*.json'))

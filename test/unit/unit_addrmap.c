@@ -153,6 +153,8 @@ static void test_dynamic_dump(void)
     char address[INET_ADDRSTRLEN]; inet_ntop(AF_INET, &subnet, address, sizeof(address));
     strcpy(gcfg.map_file, "replacement.map"); f = fopen(gcfg.map_file, "w"); assert(f);
     fprintf(f, "map %s/25 2001:db8:8::/121\n", address); assert(fclose(f) == 0);
+    assert(addrmap_reload() == ERROR_REJECT); assert(host->cache_entry);
+    f = fopen(gcfg.map_file, "w"); assert(f); assert(fclose(f) == 0);
     assert(addrmap_reload() == 0); assert(!host->cache_entry);
     assert(map_ip6_to_ip4(&allocated, &client, 1) == 0); assert(host->cache_entry);
     unlink("replacement.map");

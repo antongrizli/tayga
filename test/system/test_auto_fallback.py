@@ -34,7 +34,7 @@ def main():
             os.environ["TAYGA_TEST_OFFLOAD_FAIL"] = "primary"
             config = Path(tmp) / "strict.conf"
             config.write_text("tun-device strict-test\nipv4-addr 192.0.0.254\n"
-                              "prefix 64:ff9b::/96\nworkers 1\ntun-offload tcp\n")
+                              "ipv6-addr 2001:db8::1\nprefix 64:ff9b::/96\nworkers 1\ntun-offload tcp\n")
             result = subprocess.run(["unshare", "-n", "/usr/sbin/tayga", "-d",
                                      "-c", str(config)], capture_output=True,
                                     text=True, timeout=10)

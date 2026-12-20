@@ -193,18 +193,24 @@
     /interface/bridge/port/add bridge=bridge-clat interface=veth-clat comment="[tayga-unified:clat] VETH bridge port"
 }
 
-# --- 9b. Add Static IPv6 Neighbor for Container VETH ---
-:local vethList [/interface/veth/find where name="veth-clat"]
-:if ([:len $vethList] > 0) do={
-    :local vethMac [/interface/veth/get ($vethList->0) mac-address]
-    :if ([:len $vethMac] > 0) do={
-        :local existingNeigh [/ipv6/neighbor/find where address="fd9b:64:1:fe::2" and interface="bridge-clat"]
-        :if ([:len $existingNeigh] = 0) do={
-            :put ("--> Adding static IPv6 neighbor for container (" . $vethMac . ")...")
-            /ipv6/neighbor/add address=fd9b:64:1:fe::2 mac-address=$vethMac interface=bridge-clat comment="[tayga-unified:clat] Container Neighbor"
-        } else={
-            /ipv6/neighbor/set ($existingNeigh->0) mac-address=$vethMac comment="[tayga-unified:clat] Container Neighbor"
-        }
+# --- 9b. Resolve the container peer before first boot, including standby VETHs. ---
+# RouterOS reports all-zero endpoints until start unless the peer MAC is set.
+:local vethId [/interface/veth/find where name="veth-clat"]
+:local vethMac [:tostr [/interface/veth/get $vethId container-mac-address]]
+:if ($vethMac = "" or $vethMac = "00:00:00:00:00:00") do={
+    :set vethMac "02"
+    :for octet from=1 to=5 do={
+        :set vethMac ($vethMac . ":" . [:rndstr from="0123456789ABCDEF" length=2])
+    }
+    /interface/veth/set $vethId container-mac-address=$vethMac
+}
+:local peerTag "[tayga-unified:clat] Container Neighbor"
+:local peer [/ipv6/neighbor/find where address="fd9b:64:1:fe::2" and interface="bridge-clat"]
+:if ([:len $peer] = 0) do={
+    /ipv6/neighbor/add address=fd9b:64:1:fe::2 mac-address=$vethMac interface=bridge-clat comment=$peerTag
+} else={
+    :if ([/ipv6/neighbor/get $peer comment] = $peerTag and [:tostr [/ipv6/neighbor/get $peer mac-address]] != $vethMac) do={
+        /ipv6/neighbor/set $peer mac-address=$vethMac
     }
 }
 
@@ -277,33 +283,31 @@
     /ip/firewall/nat/add chain=srcnat out-interface=bridge-clat action=src-nat to-addresses=192.0.0.1 comment="[tayga-unified:clat] NAT44 to CLAT client"
 }
 
-# --- 13. Configure IPv6 Transit Firewall Filters (Safe Placement before Drop) ---
-:local dropRules [/ipv6/firewall/filter/find where chain="forward" and action="drop" and !dynamic]
-:local placeOpt ""
-:if ([:len $dropRules] > 0) do={
-    :set placeOpt ($dropRules->0)
-}
-
+# --- 13. Configure IPv6 Transit Firewall Filters ---
 :if ([:len [/ipv6/firewall/filter/find where comment="[tayga-unified:clat:fwd-out] Allow CLAT IPv6 egress"]] = 0) do={
     :put "--> Adding IPv6 firewall forward filter for CLAT egress..."
-    :if ([:len $placeOpt] > 0) do={
-        /ipv6/firewall/filter/add place-before=$placeOpt chain=forward src-address=fd9b:64:1::/48 in-interface=bridge-clat out-interface=$wanIf action=accept comment="[tayga-unified:clat:fwd-out] Allow CLAT IPv6 egress"
-    } else={
-        /ipv6/firewall/filter/add chain=forward src-address=fd9b:64:1::/48 in-interface=bridge-clat out-interface=$wanIf action=accept comment="[tayga-unified:clat:fwd-out] Allow CLAT IPv6 egress"
-    }
+    /ipv6/firewall/filter/add chain=forward src-address=fd9b:64:1::/48 in-interface=bridge-clat out-interface=$wanIf action=accept comment="[tayga-unified:clat:fwd-out] Allow CLAT IPv6 egress"
 }
 
 :if ([:len [/ipv6/firewall/filter/find where comment="[tayga-unified:clat:fwd-in] Allow CLAT return ingress"]] = 0) do={
     :put "--> Adding IPv6 firewall forward filter for CLAT return ingress..."
-    :if ([:len $placeOpt] > 0) do={
-        /ipv6/firewall/filter/add place-before=$placeOpt chain=forward dst-address=fd9b:64:1:ff::10/128 in-interface=$wanIf out-interface=bridge-clat connection-state=established,related action=accept comment="[tayga-unified:clat:fwd-in] Allow CLAT return ingress"
-    } else={
-        /ipv6/firewall/filter/add chain=forward dst-address=fd9b:64:1:ff::10/128 in-interface=$wanIf out-interface=bridge-clat connection-state=established,related action=accept comment="[tayga-unified:clat:fwd-in] Allow CLAT return ingress"
-    }
+    /ipv6/firewall/filter/add chain=forward dst-address=fd9b:64:1:ff::10/128 in-interface=$wanIf out-interface=bridge-clat connection-state=established,related action=accept comment="[tayga-unified:clat:fwd-in] Allow CLAT return ingress"
 }
 
 # --- 14. Configure Mandatory IPv6 ULA Masquerade on WAN ---
-:if ([:len [/ipv6/firewall/nat/find where comment="[tayga-unified:clat] ULA IPv6 Masquerade"]] = 0) do={
+# A working WAN-wide masquerade covers both the translator and the LAN.
+# Unknown fields may narrow a match. Keep our scoped rules in that case.
+:local wanNat66 false
+:foreach ruleId in=[/ipv6/firewall/nat/find where chain=srcnat and action=masquerade and out-interface=$wanIf and !dynamic and !disabled and !invalid] do={
+    :local coversAll true
+    :foreach field,val in=[/ipv6/firewall/nat/get $ruleId] do={
+        :if (!($field ~ "^([.]id|[.]nextid|action|bytes|chain|comment|disabled|dynamic|invalid|log|log-prefix|out-interface|packets)\$")) do={
+            :set coversAll false
+        }
+    }
+    :if ($coversAll) do={ :set wanNat66 true; :break }
+}
+:if (!$wanNat66 and [:len [/ipv6/firewall/nat/find where comment="[tayga-unified:clat] ULA IPv6 Masquerade"]] = 0) do={
     :put ("--> Adding mandatory IPv6 NAT masquerade for ULA on WAN (" . $wanIf . ")...")
     :do {
         /ipv6/firewall/nat/add chain=srcnat src-address=fd9b:64:1::/48 out-interface=$wanIf action=masquerade comment="[tayga-unified:clat] ULA IPv6 Masquerade"
@@ -326,18 +330,36 @@
         :put ("--> Preserving existing valid IPv6 address on " . $lanBridge)
     }
 
-    :if ([:len [/ipv6/firewall/nat/find where comment="[tayga-unified:clat] LAN IPv6 Masquerade"]] = 0) do={
+    :if (!$wanNat66 and [:len [/ipv6/firewall/nat/find where comment="[tayga-unified:clat] LAN IPv6 Masquerade"]] = 0) do={
         :put "--> Adding IPv6 NAT masquerade for LAN traffic on WAN..."
         /ipv6/firewall/nat/add chain=srcnat in-interface=$lanBridge out-interface=$wanIf action=masquerade comment="[tayga-unified:clat] LAN IPv6 Masquerade"
     }
 
     :if ([:len [/ipv6/firewall/filter/find where comment="[tayga-unified:clat:fwd-lan] Allow LAN IPv6 egress"]] = 0) do={
         :put "--> Adding IPv6 forward filter for LAN egress..."
-        :if ([:len $placeOpt] > 0) do={
-            /ipv6/firewall/filter/add place-before=$placeOpt chain=forward in-interface=$lanBridge out-interface=$wanIf action=accept comment="[tayga-unified:clat:fwd-lan] Allow LAN IPv6 egress"
-        } else={
-            /ipv6/firewall/filter/add chain=forward in-interface=$lanBridge out-interface=$wanIf action=accept comment="[tayga-unified:clat:fwd-lan] Allow LAN IPv6 egress"
+        /ipv6/firewall/filter/add chain=forward in-interface=$lanBridge out-interface=$wanIf action=accept comment="[tayga-unified:clat:fwd-lan] Allow LAN IPv6 egress"
+    }
+}
+
+# Keep site filters and FastTrack in front of our accepts. Only an
+# unconditional forward drop is an insertion point, never drop invalid,
+# address policy, or a drop limited by an interface list.
+:local finalDrop ""
+:foreach ruleId in=[/ipv6/firewall/filter/find where chain=forward and action=drop and !disabled and !dynamic and !invalid] do={
+    :local unconditional true
+    :foreach field,val in=[/ipv6/firewall/filter/get $ruleId] do={
+        :if (!($field ~ "^([.]id|[.]nextid|action|bytes|chain|comment|disabled|dynamic|invalid|log|log-prefix|packets)\$")) do={
+            :set unconditional false
         }
+    }
+    :if ($unconditional) do={ :set finalDrop $ruleId; :break }
+}
+:local transit [/ipv6/firewall/filter/find where chain=forward and action=accept and comment~"^\\[tayga-unified:clat:fwd-(out|in|lan)\\]"]
+:if ([:len $transit] > 0) do={
+    :if ([:len $finalDrop] > 0) do={
+        /ipv6/firewall/filter/move numbers=$transit destination=$finalDrop
+    } else={
+        /ipv6/firewall/filter/move numbers=$transit
     }
 }
 

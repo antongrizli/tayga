@@ -11,7 +11,7 @@ Supports two operational modes in a single container image:
 ## 1. Prerequisites
 
 - **Router**: MikroTik Chateau 5G ax (or any ARM64 / aarch64 RouterOS 7.x device).
-- **RouterOS Version**: 7.12+ (tested on 7.24.3).
+- The network lifecycle tests use RouterOS 7.25.3 with the matching container package. Check for `container-mac-address` support before installing on older releases.
 - **Container Feature**: Installed `container` package and enabled `/system/device-mode container=yes`.
 - **External Storage**: USB flash drive / SSD formatted as `ext4`, mounted as `usb1`.
 - **WAN Connectivity**: Native IPv6 connectivity on WAN (e.g. `lte1`) with active default route (`::/0`).
@@ -42,7 +42,7 @@ Before importing configuration, create the directory structure on the USB drive:
 
 # Upload TAR archive and scripts to MikroTik router (replace router IP):
 scp dist/tayga-arm64.tar admin@192.168.88.1:usb1/telekom-xlat/images/
-scp scripts/mikrotik/*.rsc admin@192.168.88.1:usb1/telekom-xlat/scripts/
+scp deploy/mikrotik/routeros-*.rsc admin@192.168.88.1:usb1/telekom-xlat/scripts/
 ```
 
 Alternatively, you can pull the multi-arch image directly from GitHub Container Registry:
@@ -54,7 +54,10 @@ ghcr.io/antongrizli/tayga:v0.9.14
 
 ## 4. Deployment Lifecycle Scripts
 
-All scripts are idempotent and tag created objects with `comment="[tayga-unified:...]"` for clean tracking and removal. Foreign or unowned objects are never modified or deleted.
+The unified scripts reserve the `[tayga-unified:...]` comment namespace,
+the controller scheduler and the environment lists `tayga-clat-envs`,
+`tayga-nat64-envs` and `tayga-policy-envs`. Keep unrelated settings out of
+these lists. The standalone examples use a different deployment layout.
 
 ### Step 1: Preflight Audit
 Run the read-only preflight check to verify CPU architecture (ARM64), free RAM, ext4 USB storage, free disk space (>100MB), `device-mode container=yes`, and active IPv6 upstream:
@@ -104,11 +107,20 @@ Actively restores the container from the previous working rootfs slot, verifies 
 ```
 
 ### Step 7: Clean Removal
-Completely removes all bridges, VETH interfaces, IP addresses, NAT rules, and containers tagged with `[tayga-unified]`:
+Remove the unified deployment, including tagged list memberships, static
+neighbors, controller state and the reserved environment lists. Use the same
+RouterOS account as for installation. Review the configuration first and keep
+a backup. Removing the LAN fallback also removes its tagged address and NAT.
 
 ```routeros
 /import file-name=usb1/telekom-xlat/scripts/routeros-remove.rsc
 ```
+
+An untagged static interface-list reference to a managed bridge or VETH
+stops removal before teardown. Review its owner before detaching it. Deleting
+the interface first can leave an unresolved ID such as `*19`. An ID alone
+cannot identify its previous owner. The remover does not sweep unrelated IDs,
+format disks or delete the deployment directory.
 
 ---
 
@@ -174,27 +186,46 @@ Before running `routeros-install-clat.rsc`, enable the LAN NAT66 fallback:
 /import file-name=usb1/telekom-xlat/scripts/routeros-install-clat.rsc
 ```
 
-This will automatically:
-- Assign an advertised ULA prefix to the specified LAN bridge if no valid IPv6 address exists.
-- Add an IPv6 NAT masquerade rule for LAN traffic going out the WAN interface.
-- Add firewall forward transit rules allowing LAN IPv6 egress.
+The installer preserves an existing LAN address and reuses an enabled,
+unrestricted IPv6 masquerade on the selected WAN. Otherwise it installs
+scoped masquerade rules for CLAT and, when requested, LAN traffic. A
+disabled or source-restricted rule cannot cover every client. Keep shared
+WAN rules in place while the deployment depends on them. Test a new
+connection from a LAN client after installation.
 
-### Manual Fix for Existing Deployments
-If you have already deployed CLAT and need to fix LAN IPv6 immediately, run the following commands on RouterOS:
+## 8. IPv6 FastTrack and NAT66
+
+The installers place managed IPv6 accepts after existing policy checks
+and before the first unconditional forward drop, if present. Review custom
+jump, reject and interface-list policies separately. The scripts leave
+the administrator's FastTrack rules alone. A global rule may bypass queues
+or conflict with policy routing. Keep the probes in their own routing
+tables and review the [RouterOS packet flow](https://manual.mikrotik.com/docs/firewall-and-quality-of-service/connection-tracking/)
+before changing acceleration.
+
+During a TCP or UDP transfer through the CLAT, run `routeros-verify.rsc`.
+The FastTrack section counts current connections from the CLAT transport
+prefix `fd9b:64:1::/48` with both source NAT and FastTrack flags. It counts
+flows with accelerated packets in each direction separately. A rule hit,
+a successful ping or an idle counter alone cannot establish throughput or
+CPU savings. Compare RouterOS CPU usage and container CPU usage separately
+under the same load. The router still needs TAYGA for address translation.
+
+## 9. Disposable CHR regression test
+
+Start an isolated, empty RouterOS CHR 7.25.3 with the matching container
+package and container mode enabled. Copy the two unified installers,
+`routeros-remove.rsc` and [the lifecycle test](../../test/system/routeros-lifecycle.rsc)
+to the root of the lab instance. Use only a disposable VM. The test changes
+its configuration and leaves test fixtures for inspection.
 
 ```routeros
-# 1. Disable any invalid pool-bound IPv6 address on bridge
-/ipv6/address/disable [find where from-pool~"pd"]
-
-# 2. Assign a static ULA address to your LAN bridge and enable SLAAC advertisement
-/ipv6/address/add address=fd00:88::1/64 interface=bridge advertise=yes comment="[tayga-unified] ULA LAN"
-
-# 3. Add NAT66 masquerade for outgoing LAN IPv6 traffic on WAN
-/ipv6/firewall/nat/add chain=srcnat in-interface=bridge out-interface=lte1 action=masquerade comment="[tayga-unified] LAN IPv6 Masquerade"
-
-# 4. Ensure firewall forward filter allows LAN egress to WAN
-/ipv6/firewall/filter/add chain=forward in-interface=bridge out-interface=lte1 action=accept place-before=0 comment="[tayga-unified:clat:fwd-lan] Allow LAN IPv6 egress"
+/system/identity/set name=tayga-test-chr
+/import file-name=routeros-lifecycle.rsc
 ```
 
-After applying, reconnect LAN devices (or toggle Wi-Fi). `https://test-ipv6.run/` will immediately report **10/10**, and IPv6 timeouts will be completely resolved.
-
+Look for the final `PASS` line. The test executes the network stages of
+both installers before image creation, then exercises removal twice.
+It covers VETH peer addresses, existing FastTrack policy, conditional drops,
+NAT66, unowned references and controller state. It does not start a
+translator or measure performance. Discard the VM after the run.

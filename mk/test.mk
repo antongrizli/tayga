@@ -2,6 +2,9 @@
 UNIT_TESTS := unit_addrmap unit_mapping unit_netlink unit_dispatch unit_conffile unit_checksum \
               unit_udp_checksum unit_ip4_id unit_tun unit_gso unit_nat64 unit_pref64 unit_stats \
               unit_packet_io unit_packet_io_lifetime unit_icmp_rate_limit
+ifeq ($(shell uname -s),Linux)
+UNIT_TESTS += unit_daemon
+endif
 TEST_BINS := $(addprefix $(TESTBINDIR)/,$(UNIT_TESTS))
 TEST_LIB := $(BUILDDIR)/libtayga_test.a
 TEST_SOURCES := $(filter-out src/tayga.c,$(SOURCES))

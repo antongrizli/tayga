@@ -68,12 +68,26 @@
     :error "Aborted: lock busy"
 }
 
-:do {
+# Match complete tags, not an operator's similarly named project.
+:local owned "^\\[tayga-unified(:[a-z0-9:-]+)?\\]"
+:local failure ""
+:onerror err in={
     # Verify lock ownership was maintained before making network state changes
     :if ($TaygaLockToken != $myToken or $TaygaLockOwner != "remove") do={
         :put " [FAIL] Lock was lost before remove operations could start."
         :error "Aborted: lock lost"
     }
+    # RouterOS keeps static list entries as unresolved IDs when an interface
+    # disappears. Never adopt an untagged entry or sweep arbitrary *NN IDs.
+    :foreach ifaceId in=[/interface/find where comment~$owned and (type="bridge" or type="veth")] do={
+        :local ifaceName [/interface/get $ifaceId name]
+        :foreach member in=[/interface/list/member/find where interface=$ifaceName and !dynamic] do={
+            :if (!([/interface/list/member/get $member comment] ~ $owned)) do={
+                :error ("Review unowned interface list membership for " . $ifaceName . " in " . [/interface/list/member/get $member list])
+            }
+        }
+    }
+
     # 1. Restore specifically parked direct WAN default routes if any
     :put "--> Restoring parked direct WAN routes..."
     :if ([:len $TaygaParkedRouteIds] > 0) do={
@@ -130,41 +144,32 @@
 
     # 2. Remove Scheduler & Routes owned by this project
     :put "--> Removing TAYGA scheduler and routes..."
-    :do {
-        /system/scheduler/remove [find where name="tayga-controller"]
-        /system/scheduler/remove [find where comment~"^\\[tayga-unified"]
-    } on-error={}
+    /system/scheduler/remove [find where comment~$owned]
 
     # Remove project routes in main table (including legacy /32 probe route)
-    /ip/route/remove [find where comment~"^\\[tayga-unified"]
-    /ipv6/route/remove [find where comment~"^\\[tayga-unified"]
-    :do {
-        /routing/rule/remove [find where comment~"^\\[tayga-unified"]
-    } on-error={}
+    /ip/route/remove [find where comment~$owned]
+    /ipv6/route/remove [find where comment~$owned]
+    /routing/rule/remove [find where comment~$owned]
 
     # Remove routes in project tables and safe table removal
     :local wanTable [/routing/table/find where name="wan-direct"]
     :if ([:len $wanTable] > 0) do={
         :local tComm [/routing/table/get ($wanTable->0) comment]
-        /ip/route/remove [find where routing-table="wan-direct" and comment~"^\\[tayga-unified"]
+        /ip/route/remove [find where routing-table="wan-direct" and comment~$owned]
         :local remainingRoutes [/ip/route/find where routing-table="wan-direct"]
-        :if ([:len $remainingRoutes] = 0 and ($tComm ~ "^\\[tayga-unified")) do={
+        :if ([:len $remainingRoutes] = 0 and ($tComm ~ $owned)) do={
             /routing/table/remove ($wanTable->0)
         } else={
             :put "--> Table 'wan-direct' contains foreign routes or was not created by this project (retaining table)."
         }
     }
 
-    # Remove Policy Routing Rules owned by this project
-    :put "--> Removing TAYGA policy routing rules..."
-    /routing/rule/remove [find where comment~"^\\[tayga-unified"]
-
     :local clatTable [/routing/table/find where name="tayga-probe-clat"]
     :if ([:len $clatTable] > 0) do={
         :local cComm [/routing/table/get ($clatTable->0) comment]
-        /ip/route/remove [find where routing-table="tayga-probe-clat" and comment~"^\\[tayga-unified"]
+        /ip/route/remove [find where routing-table="tayga-probe-clat" and comment~$owned]
         :local remainingClatRoutes [/ip/route/find where routing-table="tayga-probe-clat"]
-        :if ([:len $remainingClatRoutes] = 0 and ($cComm ~ "^\\[tayga-unified")) do={
+        :if ([:len $remainingClatRoutes] = 0 and ($cComm ~ $owned)) do={
             /routing/table/remove ($clatTable->0)
         } else={
             :put "--> Table 'tayga-probe-clat' contains foreign routes or was not created by this project (retaining table)."
@@ -174,9 +179,9 @@
     :local nat64Table [/routing/table/find where name="tayga-probe-nat64"]
     :if ([:len $nat64Table] > 0) do={
         :local nComm [/routing/table/get ($nat64Table->0) comment]
-        /ipv6/route/remove [find where routing-table="tayga-probe-nat64" and comment~"^\\[tayga-unified"]
+        /ipv6/route/remove [find where routing-table="tayga-probe-nat64" and comment~$owned]
         :local remainingNat64Routes [/ipv6/route/find where routing-table="tayga-probe-nat64"]
-        :if ([:len $remainingNat64Routes] = 0 and ($nComm ~ "^\\[tayga-unified")) do={
+        :if ([:len $remainingNat64Routes] = 0 and ($nComm ~ $owned)) do={
             /routing/table/remove ($nat64Table->0)
         } else={
             :put "--> Table 'tayga-probe-nat64' contains foreign routes or was not created by this project (retaining table)."
@@ -185,17 +190,13 @@
 
     # 3. Remove Firewall NAT & Filter Rules owned by this project
     :put "--> Removing TAYGA firewall rules..."
-    /ip/firewall/nat/remove [find where comment~"^\\[tayga-unified"]
-    :do {
-        /ipv6/firewall/nat/remove [find where comment~"^\\[tayga-unified"]
-    } on-error={}
-    :do {
-        /ipv6/firewall/filter/remove [find where comment~"^\\[tayga-unified"]
-    } on-error={}
+    /ip/firewall/nat/remove [find where comment~$owned]
+    /ipv6/firewall/nat/remove [find where comment~$owned]
+    /ipv6/firewall/filter/remove [find where comment~$owned]
 
     # 4. Stop and Remove Containers owned by this project
     :put "--> Stopping and removing TAYGA containers..."
-    :local conts [/container/find where comment~"^\\[tayga-unified"]
+    :local conts [/container/find where comment~$owned]
     :foreach c in=$conts do={
         :put "--> Stopping container..."
         /container/stop $c
@@ -212,50 +213,81 @@
 
     # 5. Remove Container Environment Lists owned by this project
     :put "--> Removing TAYGA container environment lists..."
-    /container/envs/remove [find where comment~"^\\[tayga-unified"]
+    /container/envs/remove [find where comment~$owned]
     /container/envs/remove [find where list="tayga-clat-envs"]
     /container/envs/remove [find where list="tayga-nat64-envs"]
     /container/envs/remove [find where list="tayga-policy-envs"]
 
     # 5b. Remove Static IPv6 Neighbors & Interface List Memberships owned by this project
     :put "--> Removing static IPv6 neighbors and interface list memberships..."
-    :do {
-        /ipv6/neighbor/remove [find where comment~"^\\[tayga-unified"]
-    } on-error={}
-    :do {
-        /interface/list/member/remove [find where comment~"^\\[tayga-unified"]
-    } on-error={}
+    /ipv6/neighbor/remove [find where comment~$owned]
+    /interface/list/member/remove [find where comment~$owned]
 
     # 6. Remove Bridge Ports and VETH Interfaces owned by this project
     :put "--> Removing bridge ports and VETH interfaces..."
-    /interface/bridge/port/remove [find where comment~"^\\[tayga-unified"]
-    /interface/veth/remove [find where comment~"^\\[tayga-unified"]
+    /interface/bridge/port/remove [find where comment~$owned]
+    /interface/veth/remove [find where comment~$owned]
 
     # 7. Remove IP Addresses on transport bridges owned by this project
     :put "--> Removing IP addresses on transport bridges..."
-    /ip/address/remove [find where comment~"^\\[tayga-unified"]
-    /ipv6/address/remove [find where comment~"^\\[tayga-unified"]
+    /ip/address/remove [find where comment~$owned]
+    /ipv6/address/remove [find where comment~$owned]
 
     # 8. Remove Bridges owned by this project
     :put "--> Removing transport bridges..."
-    /interface/bridge/remove [find where comment~"^\\[tayga-unified"]
+    /interface/bridge/remove [find where comment~$owned]
 
     # 9. Clear global variables
-    :set TaygaState ""
-    :set TaygaParkedRouteIds [:toarray ""]
+    :global TaygaDirectFailCount
+    :global TaygaDirectPassCount
+    :global TaygaClatFailCount
+    :global TaygaNat64FailCount
     :global EnableLanNat66
-    :set EnableLanNat66 false
+    :set TaygaState
+    :set TaygaParkedRouteIds
+    :set TaygaDirectFailCount
+    :set TaygaDirectPassCount
+    :set TaygaClatFailCount
+    :set TaygaNat64FailCount
+    :set EnableLanNat66
+
+    # Reading an absent option with :global creates an empty environment
+    # entry. Only unset those placeholders, never operator-supplied values.
+    :global UseRegistry
+    :if ([:typeof $UseRegistry] = "nothing") do={ :set UseRegistry }
+    :global RemoteImage
+    :if ([:typeof $RemoteImage] = "nothing") do={ :set RemoteImage }
+    :global RegistryUrl
+    :if ([:typeof $RegistryUrl] = "nothing") do={ :set RegistryUrl }
+    :global AllowRemoteScriptFetch
+    :if ([:typeof $AllowRemoteScriptFetch] = "nothing") do={ :set AllowRemoteScriptFetch }
+    :global LanBridge
+    :if ([:typeof $LanBridge] = "nothing") do={ :set LanBridge }
+    :global LanUlaPrefix
+    :if ([:typeof $LanUlaPrefix] = "nothing") do={ :set LanUlaPrefix }
+    :global UplinkDns64
+    :if ([:typeof $UplinkDns64] = "nothing") do={ :set UplinkDns64 }
+    :global POLICY
+    :if ([:typeof $POLICY] = "nothing") do={ :set POLICY }
+    :global PreferDirectIpv4
+    :if ([:typeof $PreferDirectIpv4] = "nothing") do={ :set PreferDirectIpv4 }
+    :global AllowLocalNat64
+    :if ([:typeof $AllowLocalNat64] = "nothing") do={ :set AllowLocalNat64 }
+    :global Ipv6OnlyLanInterfaces
+    :if ([:typeof $Ipv6OnlyLanInterfaces] = "nothing") do={ :set Ipv6OnlyLanInterfaces }
 
     :put "============================================================"
     :put " TAYGA Unified components cleanly removed!"
     :put " Unowned interfaces and user configurations preserved."
     :put "============================================================"
-} on-error={
-    :put " [ERROR] An unexpected error occurred during removal."
+} do={
+    :set failure ("TAYGA removal failed: " . $err)
 }
 
 # Release Unified Lock strictly by token match
 :if ($TaygaLockToken = $myToken) do={
-    :set TaygaLockOwner "none"
-    :set TaygaLockToken ""
+    :set TaygaLockTime
+    :set TaygaLockToken
+    :set TaygaLockOwner
 }
+:if ([:len $failure] > 0) do={ :error $failure }
