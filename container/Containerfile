@@ -1,5 +1,5 @@
 # Stage 1: Build environment
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS build-env
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS build-env
 
 ARG TAYGA_VERSION=""
 ARG TAYGA_COMMIT=""
@@ -18,7 +18,7 @@ COPY ./ ./
 RUN make clean && make static pref64-discover VERSION="${TAYGA_VERSION}" COMMIT="${TAYGA_COMMIT}" BRANCH="${TAYGA_BRANCH}" && strip tayga pref64-discover
 
 # Stage 2: Unified Minimal Production Base Image
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS production
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS production
 
 ARG TAYGA_VERSION="unknown"
 ARG TAYGA_COMMIT="unknown"
